@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.zip
+.env*
+# private data never committed
+private/
+fixtures-private/
+*.xlsx
+*.csv
+!packages/**/fixtures/*.csv
+dist-zips/

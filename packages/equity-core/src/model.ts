@@ -1,0 +1,180 @@
+/**
+ * Domain model (scope doc section 4/5). Conventions:
+ *  - dates are ISO `YYYY-MM-DD` strings;
+ *  - every `...Pct` field is a percent number (22 means 22%), never a fraction;
+ *  - money/price are plain numbers; ALL rounding goes through roundTo/roundMoney/roundPrice below.
+ */
+import type { ISODate } from "./dates.js";
+export type { ISODate } from "./dates.js";
+
+// ---------------------------------------------------------------- rounding
+/** Half away from zero, tolerant of binary float noise (1.005 -> 1.01). Never returns -0. */
+export function roundTo(n: number, dp: number): number {
+  if (!Number.isFinite(n)) return n;
+  const f = 10 ** dp;
+  const r = Math.floor(Math.abs(n) * f + 0.5 + 1e-9) / f;
+  return n < 0 && r !== 0 ? -r : r === 0 ? 0 : r;
+}
+export const MONEY_DP = 2;
+export const PRICE_DP = 4;
+export const roundMoney = (n: number): number => roundTo(n, MONEY_DP);
+export const roundPrice = (n: number): number => roundTo(n, PRICE_DP);
+
+export type RoundingRule = "nearest" | "floor" | "ceil";
+
+/** Rounds a share quantity to a whole number per rule ("nearest" is half-up). */
+export function roundShares(x: number, rule: RoundingRule): number {
+  switch (rule) {
+    case "floor":
+      return Math.floor(x + 1e-9);
+    case "ceil":
+      return Math.ceil(x - 1e-9);
+    case "nearest":
+      return Math.floor(x + 0.5 + 1e-9);
+  }
+}
+
+// ---------------------------------------------------------------- config
+export type PriceMode = "flat" | "growth" | "haircut";
+
+export interface TaxRates {
+  federalSupplementalPct: number; // up to the threshold
+  federalHighPct: number; // above federalHighThreshold of supplemental wages in the year
+  federalHighThreshold: number;
+  socialSecurityPct: number;
+  socialSecurityWageBase: number;
+  medicarePct: number;
+  additionalMedicarePct: number;
+  additionalMedicareThreshold: number;
+  statePct: number;
+}
+
+/** Defaults only; every field is overridable via Settings.taxRates. Wage bases change yearly. */
+export const DEFAULT_TAX_RATES: TaxRates = {
+  federalSupplementalPct: 22,
+  federalHighPct: 37,
+  federalHighThreshold: 1_000_000,
+  socialSecurityPct: 6.2,
+  socialSecurityWageBase: 176_100,
+  medicarePct: 1.45,
+  additionalMedicarePct: 0.9,
+  additionalMedicareThreshold: 200_000,
+  statePct: 0,
+};
+
+/** Flat rates for the rough ESPP sell-now vs wait comparison. */
+export interface EsppRates {
+  ordinaryPct: number;
+  shortTermCapGainPct: number;
+  longTermCapGainPct: number;
+}
+export const DEFAULT_ESPP_RATES: EsppRates = { ordinaryPct: 32, shortTermCapGainPct: 32, longTermCapGainPct: 15 };
+
+export interface Settings {
+  leaveDate: ISODate | null;
+  withholdElectionPct: number;
+  roundingRule: RoundingRule;
+  priceMode: PriceMode;
+  priceGrowthPctPerYear: number;
+  priceHaircutPct: number;
+  manualPrices: Record<string, number>; // by symbol
+  defaultAccountId: string | null;
+  esppLookback: boolean; // default for new offerings
+  esppRefundOnLeave: boolean;
+  taxRates: TaxRates;
+  esppRates: EsppRates;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  leaveDate: null,
+  withholdElectionPct: 22,
+  roundingRule: "nearest",
+  priceMode: "flat",
+  priceGrowthPctPerYear: 0,
+  priceHaircutPct: 0,
+  manualPrices: {},
+  defaultAccountId: null,
+  esppLookback: true,
+  esppRefundOnLeave: false,
+  taxRates: DEFAULT_TAX_RATES,
+  esppRates: DEFAULT_ESPP_RATES,
+};
+
+// ---------------------------------------------------------------- RSU
+export type VestStatus = "forecast" | "awaiting-confirmation" | "confirmed" | "skipped";
+
+export interface VestEvent {
+  id: string;
+  vestDate: ISODate;
+  shares: number;
+  status: VestStatus;
+  estFmv: number;
+  estSharesWithheld: number;
+  estNetShares: number;
+  actualShares?: number;
+  actualFmv?: number;
+  actualSharesWithheld?: number;
+  activityIds: string[];
+}
+
+export interface Award {
+  id: string;
+  symbol: string;
+  grantDate: ISODate;
+  totalShares: number;
+  notes: string;
+  /** Per-award override of Settings.withholdElectionPct. */
+  withholdElectionPct?: number;
+  vests: VestEvent[];
+}
+
+// ---------------------------------------------------------------- ESPP
+export interface EsppPurchase {
+  id: string;
+  purchaseDate: ISODate;
+  purchaseFmv: number;
+  price: number; // per share paid
+  shares: number;
+  totalPaid: number;
+  qualifyingDate: ISODate;
+  status: VestStatus;
+}
+
+export interface EsppOffering {
+  id: string;
+  symbol: string;
+  offeringDate: ISODate;
+  offeringFmv: number;
+  discountPct: number;
+  lookback: boolean;
+  purchases: EsppPurchase[];
+}
+
+// ---------------------------------------------------------------- sales
+export interface SaleEvent {
+  id: string;
+  sourceType: "rsu" | "espp";
+  /** VestEvent.id for rsu, EsppPurchase.id for espp. */
+  sourceId: string;
+  sellDate: ISODate;
+  shares: number;
+  sellPrice: number;
+  activityId?: string;
+}
+
+// ---------------------------------------------------------------- tax interface (section 5)
+export type TaxEventType = "rsu-vest" | "rsu-sale" | "espp-sale-qualifying" | "espp-sale-disqualifying";
+export interface TaxEvent {
+  type: TaxEventType;
+  date: ISODate;
+  ordinaryIncome: number;
+  capitalGain: number;
+  holdingPeriod: "short" | "long" | "none";
+  withheld: number;
+}
+/** Output side of the deferred tax engine; shape only. */
+export interface TaxResult {
+  taxDelta: number;
+  breakdown: Record<string, number>;
+  assumptions: string[];
+}

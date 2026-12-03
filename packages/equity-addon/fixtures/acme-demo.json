@@ -1,0 +1,259 @@
+{
+  "format": "equity-core-export",
+  "schemaVersion": 1,
+  "exportedAt": "2026-12-01T00:00:00.000Z",
+  "index": {
+    "schemaVersion": 1,
+    "awardIds": [
+      "acme-g1",
+      "acme-g2"
+    ],
+    "offeringIds": [
+      "acme-o1"
+    ],
+    "saleChunks": {},
+    "modified": {
+      "settings": "2026-12-01T00:00:00.000Z",
+      "award:acme-g1": "2026-12-01T00:00:00.000Z",
+      "award:acme-g2": "2026-12-01T00:00:00.000Z",
+      "espp:acme-o1": "2026-12-01T00:00:00.000Z"
+    }
+  },
+  "settings": {
+    "leaveDate": "2027-09-30",
+    "withholdElectionPct": 22,
+    "roundingRule": "nearest",
+    "priceMode": "flat",
+    "priceGrowthPctPerYear": 0,
+    "priceHaircutPct": 0,
+    "manualPrices": {
+      "ACME": 45
+    },
+    "defaultAccountId": null,
+    "esppLookback": true,
+    "esppRefundOnLeave": false,
+    "taxRates": {
+      "federalSupplementalPct": 22,
+      "federalHighPct": 37,
+      "federalHighThreshold": 1000000,
+      "socialSecurityPct": 6.2,
+      "socialSecurityWageBase": 176100,
+      "medicarePct": 1.45,
+      "additionalMedicarePct": 0.9,
+      "additionalMedicareThreshold": 200000,
+      "statePct": 0
+    },
+    "esppRates": {
+      "ordinaryPct": 32,
+      "shortTermCapGainPct": 32,
+      "longTermCapGainPct": 15
+    }
+  },
+  "awards": [
+    {
+      "id": "acme-g1",
+      "symbol": "ACME",
+      "grantDate": "2025-03-01",
+      "totalShares": 400,
+      "notes": "SYNTHETIC demo grant, quarterly",
+      "vests": [
+        {
+          "id": "acme-g1-v1",
+          "vestDate": "2026-03-15",
+          "shares": 50,
+          "status": "confirmed",
+          "estFmv": 38,
+          "estSharesWithheld": 11,
+          "estNetShares": 39,
+          "activityIds": [],
+          "actualShares": 50,
+          "actualFmv": 38.4,
+          "actualSharesWithheld": 11
+        },
+        {
+          "id": "acme-g1-v2",
+          "vestDate": "2026-06-15",
+          "shares": 50,
+          "status": "forecast",
+          "estFmv": 41,
+          "estSharesWithheld": 11,
+          "estNetShares": 39,
+          "activityIds": []
+        },
+        {
+          "id": "acme-g1-v3",
+          "vestDate": "2026-09-15",
+          "shares": 50,
+          "status": "forecast",
+          "estFmv": 44,
+          "estSharesWithheld": 11,
+          "estNetShares": 39,
+          "activityIds": []
+        },
+        {
+          "id": "acme-g1-v4",
+          "vestDate": "2026-12-15",
+          "shares": 50,
+          "status": "forecast",
+          "estFmv": 45,
+          "estSharesWithheld": 11,
+          "estNetShares": 39,
+          "activityIds": []
+        },
+        {
+          "id": "acme-g1-v5",
+          "vestDate": "2027-03-15",
+          "shares": 50,
+          "status": "forecast",
+          "estFmv": 45,
+          "estSharesWithheld": 11,
+          "estNetShares": 39,
+          "activityIds": []
+        },
+        {
+          "id": "acme-g1-v6",
+          "vestDate": "2027-06-15",
+          "shares": 50,
+          "status": "forecast",
+          "estFmv": 45,
+          "estSharesWithheld": 11,
+          "estNetShares": 39,
+          "activityIds": []
+        },
+        {
+          "id": "acme-g1-v7",
+          "vestDate": "2027-09-15",
+          "shares": 50,
+          "status": "forecast",
+          "estFmv": 45,
+          "estSharesWithheld": 11,
+          "estNetShares": 39,
+          "activityIds": []
+        },
+        {
+          "id": "acme-g1-v8",
+          "vestDate": "2027-12-15",
+          "shares": 50,
+          "status": "forecast",
+          "estFmv": 45,
+          "estSharesWithheld": 11,
+          "estNetShares": 39,
+          "activityIds": []
+        }
+      ]
+    },
+    {
+      "id": "acme-g2",
+      "symbol": "ACME",
+      "grantDate": "2025-11-01",
+      "totalShares": 600,
+      "withholdElectionPct": 30,
+      "notes": "SYNTHETIC demo grant, 30% election override",
+      "vests": [
+        {
+          "id": "acme-g2-v1",
+          "vestDate": "2026-11-01",
+          "shares": 100,
+          "status": "forecast",
+          "estFmv": 45,
+          "estSharesWithheld": 30,
+          "estNetShares": 70,
+          "activityIds": []
+        },
+        {
+          "id": "acme-g2-v2",
+          "vestDate": "2027-02-01",
+          "shares": 100,
+          "status": "forecast",
+          "estFmv": 45,
+          "estSharesWithheld": 30,
+          "estNetShares": 70,
+          "activityIds": []
+        },
+        {
+          "id": "acme-g2-v3",
+          "vestDate": "2027-05-01",
+          "shares": 100,
+          "status": "forecast",
+          "estFmv": 45,
+          "estSharesWithheld": 30,
+          "estNetShares": 70,
+          "activityIds": []
+        },
+        {
+          "id": "acme-g2-v4",
+          "vestDate": "2027-08-01",
+          "shares": 100,
+          "status": "forecast",
+          "estFmv": 45,
+          "estSharesWithheld": 30,
+          "estNetShares": 70,
+          "activityIds": []
+        },
+        {
+          "id": "acme-g2-v5",
+          "vestDate": "2027-11-01",
+          "shares": 100,
+          "status": "forecast",
+          "estFmv": 45,
+          "estSharesWithheld": 30,
+          "estNetShares": 70,
+          "activityIds": []
+        },
+        {
+          "id": "acme-g2-v6",
+          "vestDate": "2028-02-01",
+          "shares": 100,
+          "status": "forecast",
+          "estFmv": 45,
+          "estSharesWithheld": 30,
+          "estNetShares": 70,
+          "activityIds": []
+        }
+      ]
+    }
+  ],
+  "offerings": [
+    {
+      "id": "acme-o1",
+      "symbol": "ACME",
+      "offeringDate": "2025-05-01",
+      "offeringFmv": 30,
+      "discountPct": 15,
+      "lookback": true,
+      "purchases": [
+        {
+          "id": "acme-o1-p1",
+          "purchaseDate": "2025-10-31",
+          "purchaseFmv": 36,
+          "price": 25.5,
+          "shares": 40,
+          "totalPaid": 1020,
+          "qualifyingDate": "2027-05-01",
+          "status": "confirmed"
+        },
+        {
+          "id": "acme-o1-p2",
+          "purchaseDate": "2026-04-30",
+          "purchaseFmv": 40,
+          "price": 25.5,
+          "shares": 40,
+          "totalPaid": 1020,
+          "qualifyingDate": "2027-05-01",
+          "status": "confirmed"
+        },
+        {
+          "id": "acme-o1-p3",
+          "purchaseDate": "2027-04-30",
+          "purchaseFmv": 45,
+          "price": 25.5,
+          "shares": 40,
+          "totalPaid": 1020,
+          "qualifyingDate": "2028-04-30",
+          "status": "forecast"
+        }
+      ]
+    }
+  ],
+  "sales": {}
+}

@@ -115,6 +115,8 @@ export interface VestEvent {
   actualFmv?: number;
   actualSharesWithheld?: number;
   activityIds: string[];
+  /** "Not yet" snooze: while `snoozedUntil > today` an awaiting vest is not prompted for. */
+  snoozedUntil?: ISODate;
 }
 
 export interface Award {

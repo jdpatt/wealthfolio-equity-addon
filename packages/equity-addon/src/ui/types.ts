@@ -29,6 +29,8 @@ export interface Actions {
   applyLotChanges(c: { link?: readonly Link[]; unlink?: readonly Link[]; sales?: readonly SaleEvent[] }): Promise<void>;
   /** Writes the plan to Wealthfolio (owner click, after a confirmation) and links what was written. */
   logToWealthfolio(account: HostAccount, plan: readonly ActivityPlanRow[]): Promise<LogResult[]>;
+  /** Writes one SELL from a lot (owner click, after a confirmation) and maps it to that lot. Returns the activity id. */
+  sellInWealthfolio(account: HostAccount, row: ActivityPlanRow): Promise<string>;
   /** Marks the vests/purchases behind lot keys as not tracked in Wealthfolio (or tracked again). Addon-only. */
   setNotTracked(keys: readonly string[], on: boolean): Promise<void>;
   removeSale(sale: SaleEvent): Promise<void>;

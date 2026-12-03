@@ -23,7 +23,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "@wealthfolio/ui";
-import { attachActivity, detachActivity, setNotTracked, yearOf, DEFAULT_SETTINGS, type Award, type EsppOffering, type Settings } from "equity-core";
+import { applyAllocation, attachActivity, detachActivity, setNotTracked, yearOf, DEFAULT_SETTINGS, type Award, type EsppOffering, type Settings } from "equity-core";
 import { logDeliveries } from "../activities";
 import { collectSymbols, type Runtime } from "../runtime";
 import type { PriceMap } from "../prices";
@@ -131,6 +131,15 @@ export function App({ runtime }: { runtime: Runtime }) {
         await attach(results.filter((r) => r.activityId).map((r) => ({ lotKeys: r.lotKeys, activityId: r.activityId! })));
         await afterWrite(false);
         return results;
+      },
+      async sellInWealthfolio(account, row) {
+        if (row.activityType !== "SELL" || row.lotKeys.length !== 1) throw new Error("A sale is written from one lot");
+        const [r] = await logDeliveries(runtime.activities, account, [row], runtime.addonId);
+        if (!r?.activityId) throw new Error(`The sale was not written to ${account.name}: ${r?.error ?? "no activity returned"}`);
+        const sale = { id: r.activityId, type: "SELL", symbol: row.symbol, date: row.date, quantity: row.quantity, unitPrice: row.unitPrice, comment: row.comment };
+        await runtime.repo.upsertSales(applyAllocation(sale, [{ lotKey: row.lotKeys[0]!, shares: row.quantity }]));
+        await afterWrite(false);
+        return r.activityId;
       },
       async setNotTracked(keys, on) {
         await update((r) => setNotTracked(r.awards, r.offerings, keys, on));

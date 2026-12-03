@@ -2,6 +2,11 @@
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- Sell from a vest or ESPP purchase: its ⋮ menu has Sell, for all or part of the shares held. You enter date, shares, price and fee, review, and confirm; the addon adds the SELL to the equity account with the lot note in its comment and maps it to that lot. Offered only for shares in the equity account (linked or in the opening position). It records the sale; it does not place an order.
+
 ## [0.4.0] - 2026-12-03
 
 ### Added

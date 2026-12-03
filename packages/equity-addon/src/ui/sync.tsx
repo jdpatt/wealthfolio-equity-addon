@@ -31,10 +31,12 @@ import {
   confirmVest,
   esppPurchasePrice,
   handSale,
+  sellPlan,
   settleBeforeHistory,
   skipVest,
   suggestAllocation,
   type AccountActivity,
+  type ActivityPlanRow,
   type Allocation,
   type Award,
   type BeforeHistory,
@@ -48,7 +50,7 @@ import {
   type VestEvent,
 } from "equity-core";
 import { listActivities, toAccountActivity, writableAccounts, writeLotNote, type HostAccount, type HostActivity } from "../activities";
-import { fmtDate, fmtPrice, fmtShares } from "../format";
+import { fmtCurrency, fmtDate, fmtPrice, fmtShares } from "../format";
 import { heldMismatches, holdingLabel, lotsView, todoItems, type DuePurchase, type LotsView, type SkippedItem, type TodoItem } from "../lotsView";
 import type { Runtime } from "../runtime";
 import { currentPriceFor, describeError, needsInput, parseNumber, snoozeVest, vestRow, type PricingCtx } from "../viewModel";
@@ -135,6 +137,7 @@ export function useSync(p: {
   const [receive, setReceive] = useState<SkippedItem | null>(null);
   const [due, setDue] = useState<DuePurchase | null>(null);
   const [handLot, setHandLot] = useState<Lot | null>(null);
+  const [sellLot, setSellLot] = useState<Lot | null>(null);
   const [holdings, setHoldings] = useState<Map<string, number> | null>(null);
 
   const loaded = p.data != null;
@@ -272,7 +275,10 @@ export function useSync(p: {
     }
     const held = view.held.get(lot.key) ?? 0;
     const name = `${fmtDate(lot.acquired)} ${lotName(lot)}`;
+    // Selling writes a SELL to the equity account, so the shares must be there: linked or in the opening position.
+    const inAccount = lot.activityIds.length > 0 || view.preHistory.has(lot.key);
     return [
+      ...(okAccount && inAccount && held > 0 ? [{ label: "Sell...", icon: Icons.ArrowUpRight, onClick: () => setSellLot(lot) }] : []),
       ...(activities ? [{ label: "Link to a Wealthfolio activity...", icon: Icons.Link, onClick: () => setLinkTarget(targetOfLot(lot)) }] : []),
       ...lot.activityIds.map((id) => {
         const a = byId.get(id);
@@ -412,6 +418,27 @@ export function useSync(p: {
                 await actions.saveOffering({ ...due.offering, purchases: due.offering.purchases.map((x) => (x.id === next.id ? next : x)) });
                 setDue(null);
                 setMsg({ kind: "success", text: `Recorded the ${fmtDate(next.purchaseDate)} ESPP purchase. Link or log its shares from the review list.` });
+              }}
+            />
+          ) : null}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={sellLot != null} onOpenChange={(o) => !o && setSellLot(null)}>
+        <DialogContent className="sm:max-w-xl">
+          {sellLot && okAccount ? (
+            <SellBody
+              lot={sellLot}
+              held={view.held.get(sellLot.key) ?? 0}
+              price={pricing ? currentPriceFor(sellLot.symbol, pricing) : null}
+              today={today}
+              account={okAccount.name}
+              onClose={() => setSellLot(null)}
+              onSave={async (row) => {
+                await actions.sellInWealthfolio(okAccount, row);
+                setSellLot(null);
+                await read();
+                setMsg({ kind: "success", text: `Sold ${fmtShares(row.quantity)} ${row.symbol} from the ${fmtDate(sellLot.acquired)} ${lotName(sellLot)} in ${okAccount.name}. You can edit or delete it in Wealthfolio.` });
               }}
             />
           ) : null}
@@ -840,6 +867,92 @@ function RecordPurchaseBody(p: { due: DuePurchase; onClose: () => void; onSave: 
         </Button>
         <Button type="button" onClick={() => void save()} disabled={busy}>
           Save purchase
+        </Button>
+      </DialogFooter>
+    </div>
+  );
+}
+
+/** Sells shares of one lot: writes a SELL with its lot note to the equity account, after the owner confirms. */
+function SellBody(p: { lot: Lot; held: number; price: number | null; today: ISODate; account: string; onClose: () => void; onSave: (row: ActivityPlanRow) => Promise<void> }) {
+  const { lot } = p;
+  const [date, setDate] = useState(p.today);
+  const [shares, setShares] = useState(String(p.held));
+  const [price, setPrice] = useState(p.price == null ? "" : String(p.price));
+  const [fee, setFee] = useState("0");
+  const [row, setRow] = useState<ActivityPlanRow | null>(null);
+  const [errors, setErrors] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  const review = () => {
+    const s = parseNumber(shares);
+    const pr = parseNumber(price);
+    const f = fee.trim() ? parseNumber(fee) : 0;
+    if (s == null || pr == null || f == null) return setErrors(["Shares, price and fee must be numbers."]);
+    const r = sellPlan(lot, p.held, { date, shares: s, price: pr, fee: f, nonce: Date.now().toString(36) });
+    if (typeof r === "string") return setErrors([r]);
+    setErrors([]);
+    setRow(r);
+  };
+  const confirm = async () => {
+    if (!row) return;
+    setBusy(true);
+    try {
+      await p.onSave(row);
+    } catch (e) {
+      setErrors([describeError(e)]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (row) {
+    return (
+      <div className="space-y-4">
+        <DialogHeader>
+          <DialogTitle>Sell in Wealthfolio?</DialogTitle>
+          <DialogDescription>
+            Adds a sale to {p.account}: {fmtShares(row.quantity)} {row.symbol} on {fmtDate(row.date)} at {fmtPrice(row.unitPrice)}
+            {row.fee ? `, fee ${fmtCurrency(row.fee)}` : ""}, proceeds {fmtCurrency(row.amount ?? 0)}. This records the sale; it does not place an order. Your holdings
+            and cash in Wealthfolio change. The comment carries the lot note {row.comment}.
+          </DialogDescription>
+        </DialogHeader>
+        <ErrorList errors={errors} />
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => setRow(null)} disabled={busy}>
+            Back
+          </Button>
+          <Button type="button" onClick={() => void confirm()} disabled={busy}>
+            {busy ? "Writing..." : "Sell"}
+          </Button>
+        </DialogFooter>
+      </div>
+    );
+  }
+
+  return (
+    <div role="form" className="space-y-4" onKeyDown={submitOnEnter(review)}>
+      <DialogHeader>
+        <DialogTitle>
+          Sell from the {fmtDate(lot.acquired)} {lotName(lot)}
+        </DialogTitle>
+        <DialogDescription>
+          {fmtShares(p.held)} {lot.symbol} held, cost {fmtPrice(lot.cost)} per share. Sell all or part. You confirm before anything is written.
+        </DialogDescription>
+      </DialogHeader>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Date" type="date" value={date} onChange={setDate} />
+        <Field label="Shares" type="number" value={shares} onChange={setShares} hint={`Up to ${fmtShares(p.held)}`} />
+        <Field label="Price per share" type="number" value={price} onChange={setPrice} hint={p.price == null ? undefined : `Current ${fmtPrice(p.price)}`} />
+        <Field label="Fee" type="number" value={fee} onChange={setFee} />
+      </div>
+      <ErrorList errors={errors} />
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={p.onClose}>
+          Cancel
+        </Button>
+        <Button type="button" onClick={review}>
+          Review sale
         </Button>
       </DialogFooter>
     </div>

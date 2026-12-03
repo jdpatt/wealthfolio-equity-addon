@@ -174,15 +174,18 @@ export function setNotTracked(
   };
 }
 
-/** One activity to write: an external TRANSFER_IN of the delivered shares. */
+/** One activity to write: an external TRANSFER_IN of delivered shares, or a SELL from one lot. */
 export interface ActivityPlanRow {
   sourceRecordId: string;
-  activityType: "TRANSFER_IN";
+  activityType: "TRANSFER_IN" | "SELL";
   symbol: string;
   date: ISODate;
   quantity: number;
   unitPrice: number;
-  isExternal: true;
+  isExternal: boolean;
+  /** SELL only: charges, and proceeds after them. */
+  fee?: number;
+  amount?: number;
   lotKeys: string[];
   comment: string;
 }
@@ -199,6 +202,38 @@ export function activityPlan(groups: readonly DeliveryGroup[]): ActivityPlanRow[
     lotKeys: g.lots.map((l) => l.key),
     comment: g.type === "espp" ? `ESPP purchase ${g.date}` : `RSU vest ${g.date}`,
   }));
+}
+
+/**
+ * A SELL of `shares` of one lot, for the owner to confirm and write to the equity account. The comment
+ * carries the lot note, so the sale maps back to this lot. `nonce` keeps two identical sales apart (the
+ * host skips a row whose import id it has seen). Returns an error message when the input is not valid.
+ */
+export function sellPlan(
+  lot: Lot,
+  held: number,
+  r: { date: ISODate; shares: number; price: number; fee: number; nonce: string },
+): ActivityPlanRow | string {
+  if (!(r.shares > 0)) return "Shares must be more than zero";
+  if (r.shares > held + EPS) return `Only ${Math.round(held * 1e6) / 1e6} shares of this lot are held`;
+  if (r.date < lot.acquired) return `The date is before the lot was acquired (${lot.acquired})`;
+  if (!(r.price > 0)) return "Price must be more than zero";
+  if (!(r.fee >= 0)) return "Fee must be zero or more";
+  const amount = Math.round((r.shares * r.price - r.fee) * 100) / 100;
+  if (amount < 0) return "The fee is more than the proceeds";
+  return {
+    sourceRecordId: `sell-${shortHash(`${lot.key}|${r.date}|${r.shares}|${r.price}|${r.nonce}`)}`,
+    activityType: "SELL",
+    symbol: lot.symbol,
+    date: r.date,
+    quantity: r.shares,
+    unitPrice: r.price,
+    isExternal: false,
+    fee: r.fee,
+    amount,
+    lotKeys: [lot.key],
+    comment: allocationNote([{ lotKey: lot.key, shares: r.shares }], [lot]),
+  };
 }
 
 /** Removes `activityId` from the vests and purchases behind `lotKeys` (undo a wrong link). */

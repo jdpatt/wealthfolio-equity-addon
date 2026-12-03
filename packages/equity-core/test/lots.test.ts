@@ -17,6 +17,7 @@ import {
   deliveryGroups,
   heldByLot,
   handSale,
+  sellPlan,
   linkCandidates,
   linkedActivityIds,
   lotSummary,
@@ -440,5 +441,25 @@ describe("transfers out and sales entered by hand", () => {
     expect([moved.kind, moved.sellPrice]).toEqual(["moved", 0]);
     expect(sold.id).not.toEqual(moved.id);
     expect(sold.id).toMatch(/^[A-Za-z0-9_.-]{1,64}$/);
+  });
+});
+
+describe("sellPlan", () => {
+  const lot = LOTS.find((l) => l.key === "rsu:a2")!;
+  const base = { date: "2025-12-01", shares: 20, price: 80, fee: 5, nonce: "n1" };
+  it("makes a SELL from one lot with proceeds after the fee and the lot note", () => {
+    const r = sellPlan(lot, 70, base);
+    if (typeof r === "string") throw new Error(r);
+    expect([r.activityType, r.isExternal, r.quantity, r.unitPrice, r.fee, r.amount, r.lotKeys, r.comment]).toEqual(["SELL", false, 20, 80, 5, 1595, ["rsu:a2"], `lot:RSU:${lot.acquired}=20`]);
+    expect(parseLotNote(r.comment)[0]).toMatchObject({ type: "rsu", date: lot.acquired, shares: 20 });
+    const again = sellPlan(lot, 70, { ...base, nonce: "n2" });
+    expect(typeof again !== "string" && again.sourceRecordId !== r.sourceRecordId).toBe(true);
+  });
+  it("refuses more than held, zero shares, an early date, no price or a fee above the proceeds", () => {
+    expect(sellPlan(lot, 10, base)).toMatch(/Only 10 shares/);
+    expect(sellPlan(lot, 70, { ...base, shares: 0 })).toMatch(/more than zero/);
+    expect(sellPlan(lot, 70, { ...base, date: "2020-01-01" })).toMatch(/before the lot/);
+    expect(sellPlan(lot, 70, { ...base, price: 0 })).toMatch(/Price/);
+    expect(sellPlan(lot, 70, { ...base, fee: 5000 })).toMatch(/more than the proceeds/);
   });
 });

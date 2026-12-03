@@ -45,7 +45,7 @@
         "import",
         "update"
       ],
-      "purpose": "Read the equity account's activities to link vests, ESPP purchases and sales to your lots. Writes only when you click: Log adds a transfer in of shares you actually received, and picking lots by hand can add a lot note to that sale's comment. Nothing forecast is ever written."
+      "purpose": "Read the equity account's activities to link vests, ESPP purchases and sales to your lots. Writes only when you click and confirm: Log adds a transfer in of shares you actually received, Sell adds a sale of shares you hold with its lot note, and picking lots by hand can add a lot note to that sale's comment. Nothing forecast is ever written."
     },
     {
       "category": "events",

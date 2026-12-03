@@ -1,8 +1,8 @@
 {
   "id": "equity-comp",
   "name": "Equity Compensation",
-  "version": "0.2.0",
-  "description": "RSU vest forecasts and ESPP planning. Read-only in v1: it never creates or changes Wealthfolio activities.",
+  "version": "0.2.1",
+  "description": "Track RSU awards and ESPP purchases: vesting schedule, next vest and ESPP qualifying dates. Read-only: it never changes your Wealthfolio data.",
   "author": "David Patterson",
   "main": "dist/addon.js",
   "sdkVersion": "3.13.1",

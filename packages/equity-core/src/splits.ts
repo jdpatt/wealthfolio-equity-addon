@@ -13,7 +13,7 @@ const r6 = (x: number) => Math.round(x * 1e6) / 1e6;
 /** Shares on `date` times this is the same holding in today's shares (product of later splits). */
 export function splitFactor(splits: readonly StockSplit[], symbol: string, date: ISODate): number {
   let f = 1;
-  for (const s of splits) if (s.symbol === symbol && s.date > date) f *= s.ratio;
+  for (const s of splits) if (!s.undone && s.symbol === symbol && s.date > date) f *= s.ratio;
   return f;
 }
 

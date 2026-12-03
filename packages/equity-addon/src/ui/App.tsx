@@ -23,7 +23,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "@wealthfolio/ui";
-import { applyAllocation, applySplit, attachActivity, coverSales, detachActivity, setCoverActivity, setNotTracked, toActivityBasis, yearOf, DEFAULT_SETTINGS, type Award, type EsppOffering, type Settings, type StockSplit } from "equity-core";
+import { applyAllocation, applySplit, attachActivity, coverSales, detachActivity, setCoverActivity, setNotTracked, toActivityBasis, yearOf, DEFAULT_SETTINGS, type ActivityPlanRow, type Award, type EsppOffering, type Settings, type StockSplit, wealthfolioTickers } from "equity-core";
 import { logDeliveries } from "../activities";
 import { collectSymbols, type Runtime } from "../runtime";
 import type { PriceMap } from "../prices";
@@ -87,8 +87,8 @@ export function App({ runtime }: { runtime: Runtime }) {
   const refreshPrices = useCallback(async () => {
     setPriceBusy(true);
     try {
-      const { symbols, manual } = await collectSymbols(runtime.repo);
-      await runtime.prices.refresh(symbols, manual);
+      const { symbols, manual, tickers } = await collectSymbols(runtime.repo);
+      await runtime.prices.refresh(symbols, manual, tickers);
     } catch (e) {
       runtime.log(`price refresh failed: ${describeError(e)}`);
     } finally {
@@ -137,8 +137,9 @@ export function App({ runtime }: { runtime: Runtime }) {
       },
       async logToWealthfolio(account, plan) {
         // The plan is in today's shares; Wealthfolio gets each activity in the shares of its own date.
-        const splits = (await runtime.repo.getSettings()).splits ?? [];
-        const results = await logDeliveries(runtime.activities, account, plan.map((r) => toActivityBasis(r, splits)), runtime.addonId);
+        const settings = await runtime.repo.getSettings();
+        const toWealthfolio = (r: ActivityPlanRow) => ({ ...toActivityBasis(r, settings.splits ?? []), symbol: wealthfolioTickers(settings.tickers, r.symbol)[0]! });
+        const results = await logDeliveries(runtime.activities, account, plan.map(toWealthfolio), runtime.addonId);
         // Deliveries link to their lots; a sell-to-cover SELL links to its vest's cover sale.
         await attach(results.filter((r, i) => r.activityId && !plan[i]!.coverOf).map((r) => ({ lotKeys: r.lotKeys, activityId: r.activityId! })));
         const covers = results.flatMap((r, i) => (r.activityId && plan[i]!.coverOf ? [{ vestId: plan[i]!.coverOf!, activityId: r.activityId }] : []));
@@ -148,8 +149,8 @@ export function App({ runtime }: { runtime: Runtime }) {
       },
       async sellInWealthfolio(account, row) {
         if (row.activityType !== "SELL" || row.lotKeys.length !== 1) throw new Error("A sale is written from one lot");
-        const splits = (await runtime.repo.getSettings()).splits ?? [];
-        const [r] = await logDeliveries(runtime.activities, account, [toActivityBasis(row, splits)], runtime.addonId);
+        const settings = await runtime.repo.getSettings();
+        const [r] = await logDeliveries(runtime.activities, account, [{ ...toActivityBasis(row, settings.splits ?? []), symbol: wealthfolioTickers(settings.tickers, row.symbol)[0]! }], runtime.addonId);
         if (!r?.activityId) throw new Error(`The sale was not written to ${account.name}: ${r?.error ?? "no activity returned"}`);
         const sale = { id: r.activityId, type: "SELL", symbol: row.symbol, date: row.date, quantity: row.quantity, unitPrice: row.unitPrice, comment: row.comment };
         await runtime.repo.upsertSales(applyAllocation(sale, [{ lotKey: row.lotKeys[0]!, shares: row.quantity }]));
@@ -219,8 +220,13 @@ export function App({ runtime }: { runtime: Runtime }) {
         await afterWrite(false);
       },
       async saveSettings(s: Settings) {
+        const before = await runtime.repo.getSettings();
         await runtime.repo.saveSettings(s);
-        runtime.prices.reresolve(s.manualPrices);
+        if (JSON.stringify(before.tickers ?? {}) !== JSON.stringify(s.tickers ?? {})) {
+          // A ticker changed: the price may come from another holding now.
+          const { symbols, manual, tickers } = await collectSymbols(runtime.repo);
+          await runtime.prices.refresh(symbols, manual, tickers).catch((e) => runtime.log(`price refresh failed: ${describeError(e)}`));
+        } else runtime.prices.reresolve(s.manualPrices);
         await afterWrite(false);
         setFlash("Settings saved.");
       },
@@ -365,6 +371,7 @@ export function App({ runtime }: { runtime: Runtime }) {
 
       {/* Settings stays reachable when storage is unreadable, so a backup can be imported. */}
       <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} settings={data?.settings ?? DEFAULT_SETTINGS} actions={actions} runtime={runtime}
+        symbols={data ? [...new Set([...data.awards.map((a) => a.symbol), ...data.offerings.map((o) => o.symbol)])].sort() : []}
         onApplySplit={(split) => {
           setSettingsOpen(false);
           sync.openSplit(split);

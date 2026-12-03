@@ -18,7 +18,7 @@ interface ManualRow {
 
 const NO_ACCOUNT = "__none";
 
-export function SettingsDialog(p: { open: boolean; onClose: () => void; settings: Settings; actions: Actions; runtime: Runtime; onApplySplit: (split: StockSplit) => void }) {
+export function SettingsDialog(p: { open: boolean; onClose: () => void; settings: Settings; actions: Actions; runtime: Runtime; symbols: readonly string[]; onApplySplit: (split: StockSplit) => void }) {
   return (
     <Dialog open={p.open} onOpenChange={(o) => !o && p.onClose()}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">{p.open ? <SettingsBody {...p} /> : null}</DialogContent>
@@ -26,7 +26,7 @@ export function SettingsDialog(p: { open: boolean; onClose: () => void; settings
   );
 }
 
-function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit }: { settings: Settings; actions: Actions; runtime: Runtime; onClose: () => void; onApplySplit: (split: StockSplit) => void }) {
+function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit, symbols }: { settings: Settings; actions: Actions; runtime: Runtime; onClose: () => void; symbols: readonly string[]; onApplySplit: (split: StockSplit) => void }) {
   const [tab, setTab] = useState("general");
   const [leave, setLeave] = useState(s.leaveDate ?? "");
   const [election, setElection] = useState(String(s.withholdElectionPct));
@@ -36,6 +36,7 @@ function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit }: 
   const [lookback, setLookback] = useState(s.esppLookback);
   const [refund, setRefund] = useState(s.esppRefundOnLeave);
   const [accountId, setAccountId] = useState(s.defaultAccountId ?? NO_ACCOUNT);
+  const [tickerText, setTickerText] = useState<Record<string, string>>(() => Object.fromEntries(symbols.map((sym) => [sym, (s.tickers?.[sym] ?? []).join(", ")])));
   const [rsuWindow, setRsuWindow] = useState(String(s.linkWindowRsuDays));
   const [esppWindow, setEsppWindow] = useState(String(s.linkWindowEsppDays));
   const [accounts, setAccounts] = useState<AccountOption[] | null>(null);
@@ -69,6 +70,19 @@ function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit }: 
     const rw = parseNumber(rsuWindow);
     const ew = parseNumber(esppWindow);
     for (const [label, n] of [["RSU", rw], ["ESPP", ew]] as const) if (n == null || n < 0 || n > 60 || !Number.isInteger(n)) errs.push(`${label} match window must be a whole number of days from 0 to 60.`);
+    const tickers: Record<string, string[]> = {};
+    const owner = new Map<string, string>();
+    for (const sym of symbols) {
+      const list = [...new Set((tickerText[sym] ?? "").split(/[\s,;]+/).map(normSymbol).filter(Boolean))];
+      // Only the symbol itself is the default; don't store it alone.
+      if (list.length === 0 || (list.length === 1 && list[0] === sym)) continue;
+      for (const t of list) {
+        const other = owner.get(t) ?? (t !== sym && symbols.includes(t) ? t : undefined);
+        if (other && other !== sym) errs.push(`Ticker ${t} can't belong to both ${other} and ${sym}.`);
+        owner.set(t, sym);
+      }
+      tickers[sym] = list;
+    }
     setErrors(errs);
     if (errs.length) return;
     const next: Settings = {
@@ -81,6 +95,7 @@ function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit }: 
       defaultAccountId: accountId === NO_ACCOUNT ? null : accountId,
       esppLookback: lookback,
       esppRefundOnLeave: refund,
+      tickers,
       linkWindowRsuDays: rw!,
       linkWindowEsppDays: ew!,
     };
@@ -250,6 +265,20 @@ function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit }: 
               onChange={setAccountId}
               hint="Only active accounts in transactions mode are listed. Shares are written there only when you click Log in the review list on the Overview tab."
             />
+            {symbols.length ? (
+              <div className="space-y-2">
+                {symbols.map((sym) => (
+                  <Field
+                    key={sym}
+                    label={`${sym}: ticker in Wealthfolio`}
+                    value={tickerText[sym] ?? ""}
+                    onChange={(v) => setTickerText({ ...tickerText, [sym]: v })}
+                    placeholder={sym}
+                    hint="Only if Wealthfolio uses another ticker, e.g. with an exchange suffix or after a rename. Several: current first, then earlier ones. Log and Sell write the first."
+                  />
+                ))}
+              </div>
+            ) : null}
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Match RSU deposits within (days)" type="number" value={rsuWindow} onChange={setRsuWindow} hint="Days either side of the vest date to look for its deposit" />
               <Field label="Match ESPP deposits within (days)" type="number" value={esppWindow} onChange={setEsppWindow} hint="Days either side of the purchase date" />

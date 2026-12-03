@@ -110,11 +110,18 @@ function cachedHistory(cache: PriceCache | null, symbol: string): { quotes: Quot
 }
 
 /** Fetches raw data for each symbol, using live quotes where possible and the cache as fallback. */
-export async function fetchRawPrices(deps: PriceDeps, symbols: readonly string[]): Promise<Record<string, RawSymbolData>> {
+export async function fetchRawPrices(deps: PriceDeps, symbols: readonly string[], tickers: Readonly<Record<string, readonly string[]>> = {}): Promise<Record<string, RawSymbolData>> {
   const syms = [...new Set(symbols.map(normSymbol).filter(Boolean))];
   const out: Record<string, RawSymbolData> = {};
   if (!syms.length) return out;
-  const { ids, failed: holdingsFailed } = await findInstrumentIds(deps, syms);
+  // A symbol is looked up by its Wealthfolio tickers (current first), then by itself.
+  const lookFor = (s: string) => [...(Object.entries(tickers).find(([k]) => normSymbol(k) === s)?.[1] ?? []).map(normSymbol), s];
+  const { ids: byTicker, failed: holdingsFailed } = await findInstrumentIds(deps, syms.flatMap(lookFor));
+  const ids = new Map<string, string>();
+  for (const s of syms) {
+    const hit = lookFor(s).find((t) => byTicker.has(t));
+    if (hit) ids.set(s, byTicker.get(hit)!);
+  }
   let cache: PriceCache | null = null;
   try {
     cache = await deps.cache.get();
@@ -221,8 +228,8 @@ export function resolveAll(raw: Record<string, RawSymbolData>, manualPrices: Rec
 }
 
 /** One-shot convenience: fetch, then resolve against the manual prices. */
-export async function loadPrices(deps: PriceDeps, symbols: readonly string[], manualPrices: Record<string, number>): Promise<PriceMap> {
-  return resolveAll(await fetchRawPrices(deps, symbols), manualPrices);
+export async function loadPrices(deps: PriceDeps, symbols: readonly string[], manualPrices: Record<string, number>, tickers: Readonly<Record<string, readonly string[]>> = {}): Promise<PriceMap> {
+  return resolveAll(await fetchRawPrices(deps, symbols, tickers), manualPrices);
 }
 
 /** Lookup helper tolerant of symbol case. */

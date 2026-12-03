@@ -32,6 +32,8 @@ import {
   esppPurchasePrice,
   handSale,
   normalizeActivity,
+  symbolByTicker,
+  wealthfolioTickers,
   scaleLotNote,
   sellPlan,
   settleBeforeHistory,
@@ -168,7 +170,9 @@ export function useSync(p: {
     };
   }, [runtime, accountId, loaded]);
 
-  const symbolKey = [...new Set([...data.awards.map((a) => a.symbol), ...data.offerings.map((o) => o.symbol)])].sort().join(",");
+  // Every Wealthfolio ticker of the tracked symbols (current and earlier ones).
+  const tickers = data.settings.tickers;
+  const symbolKey = [...new Set([...data.awards.map((a) => a.symbol), ...data.offerings.map((o) => o.symbol)].flatMap((s) => wealthfolioTickers(tickers, s)))].sort().join(",");
   const okAccount = account.state === "ok" ? account.account : null;
 
   const read = useCallback(async () => {
@@ -176,12 +180,22 @@ export function useSync(p: {
     setReading(true);
     try {
       const rows: HostActivity[] = [];
-      for (const s of symbolKey.split(",")) rows.push(...(await listActivities(runtime.activities, okAccount.id, s)));
+      const seen = new Set<string>();
+      for (const s of symbolKey.split(","))
+        for (const h of await listActivities(runtime.activities, okAccount.id, s))
+          if (!seen.has(h.id)) {
+            seen.add(h.id);
+            rows.push(h);
+          }
       setHost(rows);
       // The held check is secondary: if holdings can't be read, the rest of the review still works.
       try {
         const m = new Map<string, number>();
-        for (const h of await runtime.holdings(okAccount.id)) m.set(h.symbol, (m.get(h.symbol) ?? 0) + h.quantity);
+        const bySymbol = symbolByTicker(tickers);
+        for (const h of await runtime.holdings(okAccount.id)) {
+          const s = bySymbol.get(h.symbol.toUpperCase()) ?? h.symbol;
+          m.set(s, (m.get(s) ?? 0) + h.quantity);
+        }
         setHoldings(m);
       } catch (e) {
         runtime.log(`holdings read failed: ${describeError(e)}`);
@@ -192,7 +206,7 @@ export function useSync(p: {
     } finally {
       setReading(false);
     }
-  }, [okAccount, symbolKey, runtime]);
+  }, [okAccount, symbolKey, runtime, tickers]);
 
   useEffect(() => {
     void read();
@@ -202,7 +216,16 @@ export function useSync(p: {
 
   // In today's shares: activities from before an applied split are scaled up (see equity-core splits).
   const splits = data.settings.splits;
-  const activities = useMemo(() => host?.map((h) => normalizeActivity(toAccountActivity(h), splits ?? [])) ?? null, [host, splits]);
+  // Under the addon's symbol (a Wealthfolio ticker maps back to it) and in today's shares.
+  const activities = useMemo(() => {
+    const bySymbol = symbolByTicker(tickers);
+    return (
+      host?.map((h) => {
+        const a = toAccountActivity(h);
+        return normalizeActivity({ ...a, symbol: bySymbol.get(a.symbol) ?? a.symbol }, splits ?? []);
+      }) ?? null
+    );
+  }, [host, splits, tickers]);
   const pricing = p.pricing;
   const { linkWindowRsuDays: rsuWindow, linkWindowEsppDays: esppWindow, leaveDate, reconcileAck } = data.settings;
   const view = useMemo(

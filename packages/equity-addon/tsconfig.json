@@ -8,7 +8,10 @@
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
-    "types": ["react"]
+    "resolveJsonModule": true,
+    "types": ["react"],
+    "baseUrl": ".",
+    "paths": { "equity-core": ["../equity-core/src/index.ts"] }
   },
-  "include": ["src"]
+  "include": ["src", "test"]
 }

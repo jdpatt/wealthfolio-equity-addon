@@ -1,0 +1,155 @@
+{
+  "format": "equity-core-export",
+  "schemaVersion": 1,
+  "exportedAt": "2026-12-01T00:00:00.000Z",
+  "index": {
+    "schemaVersion": 1,
+    "awardIds": [
+      "vti-g1"
+    ],
+    "offeringIds": [
+      "vti-o1"
+    ],
+    "saleChunks": {},
+    "modified": {
+      "settings": "2026-12-01T00:00:00.000Z",
+      "award:vti-g1": "2026-12-01T00:00:00.000Z",
+      "espp:vti-o1": "2026-12-01T00:00:00.000Z"
+    }
+  },
+  "settings": {
+    "leaveDate": null,
+    "withholdElectionPct": 22,
+    "roundingRule": "nearest",
+    "priceMode": "flat",
+    "priceGrowthPctPerYear": 0,
+    "priceHaircutPct": 0,
+    "manualPrices": {},
+    "defaultAccountId": null,
+    "esppLookback": true,
+    "esppRefundOnLeave": false,
+    "taxRates": {
+      "federalSupplementalPct": 22,
+      "federalHighPct": 37,
+      "federalHighThreshold": 1000000,
+      "socialSecurityPct": 6.2,
+      "socialSecurityWageBase": 176100,
+      "medicarePct": 1.45,
+      "additionalMedicarePct": 0.9,
+      "additionalMedicareThreshold": 200000,
+      "statePct": 0
+    },
+    "esppRates": {
+      "ordinaryPct": 32,
+      "shortTermCapGainPct": 32,
+      "longTermCapGainPct": 15
+    }
+  },
+  "awards": [
+    {
+      "id": "vti-g1",
+      "symbol": "VTI",
+      "grantDate": "2025-01-15",
+      "totalShares": 120,
+      "notes": "SYNTHETIC demo grant priced from real VTI quotes",
+      "vests": [
+        {
+          "id": "vti-g1-v1",
+          "vestDate": "2026-01-15",
+          "shares": 20,
+          "status": "confirmed",
+          "estFmv": 330,
+          "estSharesWithheld": 4,
+          "estNetShares": 16,
+          "activityIds": [],
+          "actualShares": 20,
+          "actualFmv": 328.1,
+          "actualSharesWithheld": 4
+        },
+        {
+          "id": "vti-g1-v2",
+          "vestDate": "2026-07-15",
+          "shares": 20,
+          "status": "forecast",
+          "estFmv": 330,
+          "estSharesWithheld": 4,
+          "estNetShares": 16,
+          "activityIds": []
+        },
+        {
+          "id": "vti-g1-v3",
+          "vestDate": "2026-11-15",
+          "shares": 20,
+          "status": "forecast",
+          "estFmv": 330,
+          "estSharesWithheld": 4,
+          "estNetShares": 16,
+          "activityIds": []
+        },
+        {
+          "id": "vti-g1-v4",
+          "vestDate": "2027-05-15",
+          "shares": 20,
+          "status": "forecast",
+          "estFmv": 330,
+          "estSharesWithheld": 4,
+          "estNetShares": 16,
+          "activityIds": []
+        },
+        {
+          "id": "vti-g1-v5",
+          "vestDate": "2027-11-15",
+          "shares": 20,
+          "status": "forecast",
+          "estFmv": 330,
+          "estSharesWithheld": 4,
+          "estNetShares": 16,
+          "activityIds": []
+        },
+        {
+          "id": "vti-g1-v6",
+          "vestDate": "2028-05-15",
+          "shares": 20,
+          "status": "forecast",
+          "estFmv": 330,
+          "estSharesWithheld": 4,
+          "estNetShares": 16,
+          "activityIds": []
+        }
+      ]
+    }
+  ],
+  "offerings": [
+    {
+      "id": "vti-o1",
+      "symbol": "VTI",
+      "offeringDate": "2026-01-02",
+      "offeringFmv": 300,
+      "discountPct": 10,
+      "lookback": false,
+      "purchases": [
+        {
+          "id": "vti-o1-p1",
+          "purchaseDate": "2026-06-30",
+          "purchaseFmv": 330,
+          "price": 297,
+          "shares": 5,
+          "totalPaid": 1485,
+          "qualifyingDate": "2028-01-02",
+          "status": "confirmed"
+        },
+        {
+          "id": "vti-o1-p2",
+          "purchaseDate": "2027-06-30",
+          "purchaseFmv": 340,
+          "price": 306,
+          "shares": 5,
+          "totalPaid": 1530,
+          "qualifyingDate": "2028-06-30",
+          "status": "forecast"
+        }
+      ]
+    }
+  ],
+  "sales": {}
+}

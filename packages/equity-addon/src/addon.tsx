@@ -1,0 +1,91 @@
+import type { AddonContext, AddonEnableFunction } from "@wealthfolio/addon-sdk";
+import { EquityRepository } from "equity-core";
+import { runBoot } from "./boot";
+import { makeKv } from "./kv";
+import { PriceService, refreshPricesFromRepo, type Runtime } from "./runtime";
+import { App } from "./ui/App";
+import { ADDON_ID, ROUTE_PATH, localToday, sidebarLabel, type GoalLite } from "./viewModel";
+
+const ICON = "chart-line" as const;
+
+/** `today` is injectable for tests; the host calls the default export with only the context. */
+export const createEnable = (today: () => string = () => localToday()): AddonEnableFunction => async (ctx: AddonContext) => {
+  const log = (m: string) => ctx.api.logger.info(`[equity] ${m}`);
+  const logErr = (m: string) => ctx.api.logger.error(`[equity] ${m}`);
+  let disposed = false;
+
+  const repo = new EquityRepository(makeKv(ctx.api.storage), { addonId: ADDON_ID });
+  const prices = new PriceService({
+    accounts: ctx.api.accounts,
+    portfolio: ctx.api.portfolio,
+    quotes: ctx.api.quotes,
+    cache: { get: () => repo.getPriceCache(), save: (c) => repo.savePriceCache(c) },
+    log,
+  });
+
+  const setLabel = (n: number) => {
+    if (disposed) return;
+    try {
+      ctx.sidebar.addItem({ id: ADDON_ID, label: sidebarLabel(n), icon: ICON, route: ROUTE_PATH, order: 900 });
+    } catch (e) {
+      logErr(`sidebar relabel failed: ${String(e)}`);
+    }
+  };
+
+  // Boot never throws: empty storage is fine, corrupt storage becomes an error state in the page.
+  const boot = await runBoot(repo, today(), logErr);
+  if (!boot.ok) ctx.api.toast.error(`Equity: could not read stored data. ${boot.error ?? ""}`.trim());
+
+  const runtime: Runtime = {
+    repo,
+    today,
+    bootError: boot.error,
+    prices,
+    log,
+    setAwaiting: setLabel,
+    async listAccounts() {
+      const accounts = await ctx.api.accounts.getAll();
+      return accounts.map((a) => ({ id: a.id, name: a.name, currency: a.currency }));
+    },
+    async listGoals(): Promise<GoalLite[]> {
+      const goals = await ctx.api.goals.getAll();
+      return goals.map((g) => ({
+        id: g.id,
+        title: g.title,
+        targetAmount: typeof g.targetAmount === "number" ? g.targetAmount : null,
+        currentValue: typeof g.summaryCurrentValue === "number" ? g.summaryCurrentValue : null,
+        currency: g.currency ?? null,
+        targetDate: g.targetDate ?? null,
+      }));
+    },
+  };
+
+  const Page = () => <App runtime={runtime} />;
+  setLabel(boot.awaiting);
+  ctx.router.add({ id: ADDON_ID, path: ROUTE_PATH, title: "Equity", component: Page });
+  if (boot.toast) ctx.api.toast.info(boot.toast);
+
+  // Refresh prices when the host finishes a market data sync.
+  let unlisten: (() => void) | null = null;
+  ctx.api.events.market
+    .onSyncComplete(() => {
+      if (!disposed) void refreshPricesFromRepo(repo, prices, log);
+    })
+    .then((u) => {
+      if (disposed) u();
+      else unlisten = u;
+    })
+    .catch((e) => logErr(`market sync listener not registered: ${String(e)}`));
+
+  ctx.onDisable(() => {
+    disposed = true;
+    try {
+      unlisten?.();
+    } catch (e) {
+      logErr(`unlisten failed: ${String(e)}`);
+    }
+    prices.dispose();
+  });
+};
+
+export default createEnable();

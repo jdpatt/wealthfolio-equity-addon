@@ -1,0 +1,44 @@
+{
+  "id": "equity-comp",
+  "name": "Equity Compensation",
+  "version": "0.1.0",
+  "description": "RSU vest forecasts and ESPP planning. Read-only in v1: it never creates or changes Wealthfolio activities.",
+  "author": "local",
+  "main": "dist/addon.js",
+  "sdkVersion": "3.13.1",
+  "minWealthfolioVersion": "3.13.0",
+  "enabled": true,
+  "hostDependencies": {
+    "@wealthfolio/addon-sdk": "^3.13.1",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "permissions": [
+    {
+      "category": "accounts",
+      "functions": ["getAll"],
+      "purpose": "List your accounts so holdings can be searched for the share price of your employer stock, and so you can pick a default account (stored only)."
+    },
+    {
+      "category": "portfolio",
+      "functions": ["getHoldings"],
+      "purpose": "Find the holding that matches an award or ESPP symbol so its quote history can be used as the share price. Read-only; nothing is changed."
+    },
+    {
+      "category": "quotes",
+      "functions": ["getHistory"],
+      "purpose": "Read the price history of a held stock to estimate vest-date fair market value and the current price. Read-only."
+    },
+    {
+      "category": "financial-planning",
+      "functions": ["getAll"],
+      "purpose": "Read your goals so the What-if tab can show a goal's target, current value and the gap next to expected equity income. Read-only."
+    },
+    {
+      "category": "events",
+      "functions": ["onSyncComplete"],
+      "purpose": "Refresh share prices when Wealthfolio finishes a market data sync."
+    }
+  ],
+  "license": "MIT"
+}

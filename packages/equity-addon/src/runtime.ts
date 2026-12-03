@@ -1,12 +1,9 @@
 /** Everything the UI needs from the host, behind small interfaces so it can be faked. */
 import type { EquityRepository, ISODate } from "equity-core";
+import type { ActivitiesApi, HostAccount } from "./activities";
 import { fetchRawPrices, resolveAll, type PriceDeps, type PriceMap, type RawSymbolData } from "./prices";
 
-export interface AccountOption {
-  id: string;
-  name: string;
-  currency: string;
-}
+export type AccountOption = HostAccount;
 
 export interface Runtime {
   repo: EquityRepository;
@@ -15,9 +12,14 @@ export interface Runtime {
   bootError: string | null;
   prices: PriceService;
   listAccounts(): Promise<AccountOption[]>;
+  /** Host activities API (reads freely; writes only from owner clicks). */
+  activities: ActivitiesApi;
+  addonId: string;
   /** Relabels the sidebar item: "Equity (N)" while N > 0. */
   setAwaiting(n: number): void;
   log(msg: string): void;
+  /** Opens a Wealthfolio route, e.g. `/accounts/<id>`. */
+  navigate(route: string): Promise<void>;
 }
 
 /** Holds the last raw price data so manual-price edits re-resolve without hitting the host again. */

@@ -1,8 +1,8 @@
 {
   "id": "equity-comp",
   "name": "Equity Compensation",
-  "version": "0.2.2",
-  "description": "Track RSU awards and ESPP purchases: vesting schedule, next vest and ESPP qualifying dates. Read-only: it never changes your Wealthfolio data.",
+  "version": "0.3.0",
+  "description": "Track RSU awards and ESPP purchases: vesting schedule, next vest, ESPP qualifying dates and lots. Writes to Wealthfolio only when you click Log, and only shares you actually received.",
   "author": "David Patterson",
   "main": "dist/addon.js",
   "sdkVersion": "3.13.1",
@@ -21,7 +21,7 @@
       "functions": [
         "getAll"
       ],
-      "purpose": "List your accounts so holdings can be searched for the share price of your employer stock, and so you can pick a default account (stored only)."
+      "purpose": "List your accounts so holdings can be searched for your employer stock's share price, and so you can pick the equity account your shares arrive in."
     },
     {
       "category": "portfolio",
@@ -36,6 +36,16 @@
         "getHistory"
       ],
       "purpose": "Read the price history of a held stock to estimate vest-date fair market value and the current price. Read-only."
+    },
+    {
+      "category": "activities",
+      "functions": [
+        "search",
+        "checkImport",
+        "import",
+        "update"
+      ],
+      "purpose": "Read the equity account's activities to link vests, ESPP purchases and sales to your lots. Writes only when you click: Log adds a transfer in of shares you actually received, and picking lots by hand can add a lot note to that sale's comment. Nothing forecast is ever written."
     },
     {
       "category": "events",

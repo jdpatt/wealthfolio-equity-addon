@@ -23,7 +23,8 @@ import {
   TabsList,
   TabsTrigger,
 } from "@wealthfolio/ui";
-import { DEFAULT_SETTINGS, type Award, type EsppOffering, type Settings } from "equity-core";
+import { attachActivity, detachActivity, setNotTracked, yearOf, DEFAULT_SETTINGS, type Award, type EsppOffering, type Settings } from "equity-core";
+import { logDeliveries } from "../activities";
 import { collectSymbols, type Runtime } from "../runtime";
 import type { PriceMap } from "../prices";
 import { awardLabel, describeError, needsInput, type PricingCtx } from "../viewModel";
@@ -34,6 +35,7 @@ import { EsppTab } from "./EsppTab";
 import { OverviewTab } from "./OverviewTab";
 import { Notice } from "./parts";
 import { SettingsDialog } from "./SettingsDialog";
+import { useSync } from "./sync";
 import type { Actions, Data, Openers } from "./types";
 
 type TabId = "overview" | "awards" | "espp";
@@ -67,8 +69,8 @@ export function App({ runtime }: { runtime: Runtime }) {
 
   const load = useCallback(async (): Promise<Data | null> => {
     try {
-      const [awards, offerings, settings] = await Promise.all([runtime.repo.listAwards(), runtime.repo.listOfferings(), runtime.repo.getSettings()]);
-      const d: Data = { awards, offerings, settings };
+      const [awards, offerings, settings, sales] = await Promise.all([runtime.repo.listAwards(), runtime.repo.listOfferings(), runtime.repo.getSettings(), runtime.repo.listSales()]);
+      const d: Data = { awards, offerings, settings, sales };
       publish(d);
       setError(null);
       return d;
@@ -105,7 +107,42 @@ export function App({ runtime }: { runtime: Runtime }) {
       await load();
       if (refresh) void refreshPrices();
     };
+    type Records = { awards: Award[]; offerings: EsppOffering[] };
+    /** Applies `fn` to the stored awards and offerings, saving only the records that changed. */
+    const update = async (fn: (r: Records) => Records) => {
+      const [awards0, offerings0] = await Promise.all([runtime.repo.listAwards(), runtime.repo.listOfferings()]);
+      const next = fn({ awards: awards0, offerings: offerings0 });
+      for (let i = 0; i < next.awards.length; i++) if (JSON.stringify(next.awards[i]) !== JSON.stringify(awards0[i])) await runtime.repo.saveAward(next.awards[i]!);
+      for (let i = 0; i < next.offerings.length; i++) if (JSON.stringify(next.offerings[i]) !== JSON.stringify(offerings0[i])) await runtime.repo.saveOffering(next.offerings[i]!);
+    };
+    /** Adds (or removes) activity ids on the vests/purchases behind each lot key. */
+    const attach = (links: readonly { lotKeys: readonly string[]; activityId: string }[], op = attachActivity) =>
+      update((r) => links.reduce((acc, l) => op(acc.awards, acc.offerings, l.lotKeys, l.activityId), r));
     return {
+      async applyLotChanges({ link = [], unlink = [], sales = [] }) {
+        if (link.length) await attach(link);
+        if (unlink.length) await attach(unlink, detachActivity);
+        if (sales.length) await runtime.repo.upsertSales(sales);
+        await afterWrite(false);
+      },
+      async logToWealthfolio(account, plan) {
+        const results = await logDeliveries(runtime.activities, account, plan, runtime.addonId);
+        await attach(results.filter((r) => r.activityId).map((r) => ({ lotKeys: r.lotKeys, activityId: r.activityId! })));
+        await afterWrite(false);
+        return results;
+      },
+      async setNotTracked(keys, on) {
+        await update((r) => setNotTracked(r.awards, r.offerings, keys, on));
+        await afterWrite(false);
+      },
+      async removeSale(sale) {
+        await runtime.repo.deleteSale(yearOf(sale.sellDate), sale.id);
+        await afterWrite(false);
+      },
+      async unmapSale(activityId, sellDate) {
+        await runtime.repo.deleteSalesForActivity(activityId, sellDate);
+        await afterWrite(false);
+      },
       async saveAward(a: Award) {
         await runtime.repo.saveAward(a);
         await afterWrite(true);
@@ -171,7 +208,9 @@ export function App({ runtime }: { runtime: Runtime }) {
     }
   };
 
-  const pricing: PricingCtx | null = data ? { today, prices, settings: data.settings } : null;
+  const pricing: PricingCtx | null = useMemo(() => (data ? { today, prices, settings: data.settings } : null), [data, prices, today]);
+  const openSettings = useCallback(() => setSettingsOpen(true), []);
+  const sync = useSync({ data, pricing, today, actions, runtime, openSettings });
   const notices = data ? Object.values(prices).filter((p) => p.notice) : [];
 
   const headerActions = (
@@ -197,6 +236,21 @@ export function App({ runtime }: { runtime: Runtime }) {
           <Icons.MoreVertical className="size-4" aria-hidden="true" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          <DropdownMenuItem
+            onClick={() => {
+              setTab("overview");
+              sync.setReviewOpen(true);
+            }}
+          >
+            <Icons.ListChecks className="size-4" />
+            Review Wealthfolio items
+          </DropdownMenuItem>
+          {sync.account.state === "ok" ? (
+            <DropdownMenuItem onClick={sync.openAccount}>
+              <Icons.ExternalLink className="size-4" />
+              Open {sync.account.account.name}
+            </DropdownMenuItem>
+          ) : null}
           <DropdownMenuItem onClick={() => setSettingsOpen(true)}>
             <Icons.Settings className="size-4" />
             Settings
@@ -216,6 +270,7 @@ export function App({ runtime }: { runtime: Runtime }) {
           </Notice>
         ) : null}
         {flash ? <Notice kind="success">{flash}</Notice> : null}
+        {sync.msg ? <Notice kind={sync.msg.kind}>{sync.msg.text}</Notice> : null}
         {notices.map((p) => (
           <Notice key={p.symbol} kind="warning">
             {p.notice}
@@ -231,13 +286,13 @@ export function App({ runtime }: { runtime: Runtime }) {
               <TabsTrigger value="espp">ESPP</TabsTrigger>
             </TabsList>
             <TabsContent value="overview" className="pt-4">
-              <OverviewTab data={data} prices={prices} pricing={pricing} today={today} actions={actions} runtime={runtime} open={open} />
+              <OverviewTab data={data} prices={prices} pricing={pricing} today={today} actions={actions} runtime={runtime} open={open} sync={sync} />
             </TabsContent>
             <TabsContent value="awards" className="pt-4">
-              <AwardsTab data={data} prices={prices} pricing={pricing} today={today} actions={actions} runtime={runtime} open={open} />
+              <AwardsTab data={data} prices={prices} pricing={pricing} today={today} actions={actions} runtime={runtime} open={open} sync={sync} />
             </TabsContent>
             <TabsContent value="espp" className="pt-4">
-              <EsppTab data={data} prices={prices} pricing={pricing} today={today} actions={actions} runtime={runtime} open={open} />
+              <EsppTab data={data} prices={prices} pricing={pricing} today={today} actions={actions} runtime={runtime} open={open} sync={sync} />
             </TabsContent>
           </Tabs>
         )}
@@ -257,6 +312,8 @@ export function App({ runtime }: { runtime: Runtime }) {
           />
         </>
       ) : null}
+
+      {sync.dialogs}
 
       <AlertDialog open={confirm != null} onOpenChange={(o) => !o && setConfirm(null)}>
         <AlertDialogContent>

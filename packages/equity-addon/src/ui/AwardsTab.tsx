@@ -14,15 +14,16 @@ import {
   TableRow,
 } from "@wealthfolio/ui";
 import type { Award } from "equity-core";
-import { fmtCurrency, fmtCurrency0, fmtDate, fmtMonth, fmtShares } from "../format";
+import { fmtCurrency, fmtCurrency0, fmtDate, fmtMonth, fmtPrice, fmtShares } from "../format";
 import { awardLabel, awardShareSplit, CHART_RANGES, cumulativeSeries, groupByMonth, unvestedRows, type ChartRange, type UnvestedRow } from "../viewModel";
 import { CardHeading, Notice } from "./parts";
 import { ActionsMenu } from "./menus";
+import { gainClass, lotGain, LotStatus, type Sync } from "./sync";
 import type { Openers, TabProps } from "./types";
 
 type Mode = "shares" | "value";
 
-export function AwardsTab({ data, pricing, today, open }: TabProps) {
+export function AwardsTab({ data, pricing, today, open, sync }: TabProps) {
   const view = useMemo(() => unvestedRows(data.awards, pricing), [data.awards, pricing]);
   const groups = useMemo(() => groupByMonth(view.rows), [view.rows]);
   const leave = data.settings.leaveDate;
@@ -41,6 +42,7 @@ export function AwardsTab({ data, pricing, today, open }: TabProps) {
   return (
     <div className="space-y-4">
       <FutureVesting rows={view.rows} today={today} excluded={view.excludedCount} leave={leave} />
+      <VestedCard awards={data.awards} sync={sync} />
       <Card>
         <CardContent className="space-y-3 pt-6">
           <CardHeading kicker="Vesting schedule" title="Future vesting details" />
@@ -102,6 +104,69 @@ function VestTableRow({ row, open }: { row: UnvestedRow; open: Openers }) {
         <AwardMenu award={row.award} open={open} />
       </TableCell>
     </TableRow>
+  );
+}
+
+/** Vests that delivered shares: what is still held, what was sold, and whether Wealthfolio has them. */
+function VestedCard({ awards, sync }: { awards: readonly Award[]; sync: Sync }) {
+  const rows = sync.view.rows.filter((r) => r.lot.type === "rsu").sort((a, b) => (a.lot.acquired < b.lot.acquired ? 1 : -1));
+  if (rows.length === 0) return null;
+  const byId = new Map(awards.map((a) => [a.id, a]));
+  return (
+    <Card>
+      <CardContent className="space-y-3 pt-6">
+        <CardHeading kicker="Vested" title="Vested shares" />
+        <p className="text-muted-foreground text-xs">Received is net of shares withheld for tax. Cost is the FMV at vest. Gain adds the gain on held shares and on mapped sales.</p>
+        <Table aria-label="Vested shares">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Vest date</TableHead>
+              <TableHead>Award ID</TableHead>
+              <TableHead className="text-end">Received</TableHead>
+              <TableHead className="text-end">Held</TableHead>
+              <TableHead className="text-end">FMV at vest</TableHead>
+              <TableHead className="text-end">Held value</TableHead>
+              <TableHead className="text-end">Gain</TableHead>
+              <TableHead>Long-term from</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead className="w-10">
+                <span className="sr-only">Actions</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((r) => {
+              const award = byId.get(r.lot.parentId);
+              const { gain, realized } = lotGain(r);
+              return (
+                <TableRow key={r.lot.key}>
+                  <TableCell>
+                    {fmtDate(r.lot.acquired)}
+                    <div className="text-muted-foreground text-xs">{r.lot.symbol}</div>
+                  </TableCell>
+                  <TableCell>{award ? awardLabel(award) : ""}</TableCell>
+                  <TableCell className="text-end tabular-nums">{fmtShares(r.lot.shares)}</TableCell>
+                  <TableCell className="text-end tabular-nums">{fmtShares(r.held)}</TableCell>
+                  <TableCell className="text-end tabular-nums">{fmtPrice(r.lot.cost)}</TableCell>
+                  <TableCell className="text-end tabular-nums">{r.held > 0 ? fmtCurrency(r.heldValue) : "–"}</TableCell>
+                  <TableCell className={`text-end tabular-nums ${gainClass(gain)}`}>
+                    {r.held > 0 || realized != null ? fmtCurrency(gain) : "–"}
+                    {realized != null && r.held > 0 ? <div className="text-muted-foreground text-xs">realized {fmtCurrency(realized)}</div> : null}
+                  </TableCell>
+                  <TableCell>{r.held > 0 ? fmtDate(r.longTermDate) : "–"}</TableCell>
+                  <TableCell>
+                    <LotStatus row={r} sync={sync} />
+                  </TableCell>
+                  <TableCell>
+                    <ActionsMenu label={`Actions for the ${r.lot.acquired} vest`} size="icon-sm" actions={sync.lotActions(r.lot)} />
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
   );
 }
 

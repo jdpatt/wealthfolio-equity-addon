@@ -6,6 +6,12 @@ import {
   allocationNote,
   applyAllocation,
   attachActivity,
+  beforeHistory,
+  exactMatches,
+  settleBeforeHistory,
+  suggestAllocation,
+  beforeTrackingSale,
+  detachActivity,
   checkAllocation,
   confirmVest,
   deliveryGroups,
@@ -17,6 +23,7 @@ import {
   mapSales,
   parseLotNote,
   pendingGroups,
+  setNotTracked,
   skipVest,
   withLotNote,
   type AccountActivity,
@@ -280,5 +287,75 @@ describe("properties", () => {
         return sum === qty && r.allocations.every((a) => a.shares <= (held.get(a.lotKey) ?? 0));
       }),
     );
+  });
+});
+
+describe("before tracking and detach", () => {
+  it("before-tracking shares reduce held but not realized gain, and re-marking replaces", () => {
+    const a1 = LOTS.find((l) => l.key === "rsu:a1")!;
+    const mapped = applyAllocation(act("s1", "SELL", "2026-01-10", 20, 80), [{ lotKey: "rsu:a1", shares: 20 }]);
+    const bt = beforeTrackingSale(a1, 50);
+    expect(bt).toMatchObject({ sourceType: "rsu", sourceId: "a1", sellDate: "2025-03-15", shares: 50, beforeTracking: true });
+    expect(beforeTrackingSale(a1, 10).id).toBe(bt.id);
+    const row = lotSummary(LOTS, [...mapped, bt], () => 100, "2026-02-01").find((r) => r.lot.key === "rsu:a1")!;
+    expect([row.sold, row.soldBeforeTracking, row.held, row.holding, row.realizedGain]).toEqual([70, 50, 0, "sold", (80 - 40) * 20]);
+    expect(row.daysToNextMilestone).toBeNull();
+  });
+  it("detachActivity undoes attachActivity for the given lots only", () => {
+    const linked = attachActivity(AWARDS, OFFERINGS, ["rsu:a1", "rsu:a2"], "open-1");
+    const back = detachActivity(linked.awards, linked.offerings, ["rsu:a1"], "open-1");
+    const ids = new Map(lotsFromData(back.awards, back.offerings).map((l) => [l.key, l.activityIds]));
+    expect(ids.get("rsu:a1")).toEqual([]);
+    expect(ids.get("rsu:a2")).toEqual(["open-1"]);
+  });
+});
+
+describe("simplified cleanup helpers", () => {
+  it("exactMatches links only unambiguous exact matches", () => {
+    const groups = deliveryGroups(LOTS);
+    const acts = [act("t1", "TRANSFER_IN", "2025-03-16", 70, 40), act("t2", "TRANSFER_IN", "2025-06-15", 105, 50), act("t3", "TRANSFER_IN", "2025-06-16", 105, 50)];
+    const items = groups.map((group) => ({ group, candidates: linkCandidates(group, acts, new Set()) }));
+    // 2025-03-15 has one exact match; 2025-06-15 has two (ambiguous); ESPP has none.
+    expect(exactMatches(items)).toEqual([{ lotKeys: ["rsu:a1"], activityId: "t1" }]);
+  });
+
+  it("beforeHistory and settleBeforeHistory: opening position holds some lots, the rest left before tracking", () => {
+    const acts = [act("open", "TRANSFER_IN", "2025-05-01", 120, 26), act("x", "SELL", "2025-07-01", 10, 60)];
+    const [b] = beforeHistory(LOTS, acts);
+    expect(b!.start).toBe("2025-05-01");
+    expect(b!.lots.map((l) => l.key)).toEqual(["espp:p1", "rsu:a1"]);
+    expect(b!.openingShares).toBe(120);
+    expect(settleBeforeHistory(b!, new Map([["espp:p1", 100]]))).toBe("Lots add up to 100 shares; the opening position has 120");
+    expect(settleBeforeHistory(b!, new Map([["rsu:a1", 120]]))).toBe("The 2025-03-15 lot has only 70 shares");
+    const plan = settleBeforeHistory(b!, new Map([["espp:p1", 100], ["rsu:a1", 20]]));
+    if (typeof plan === "string") throw new Error(plan);
+    expect(plan.link).toEqual([{ lotKeys: ["espp:p1", "rsu:a1"], activityId: "open" }]);
+    expect(plan.unlink).toEqual([]);
+    expect(plan.sales.map((s) => [s.sourceId, s.shares, s.beforeTracking])).toEqual([["p1", 0, true], ["a1", 50, true]]);
+    const held = heldByLot(LOTS, plan.sales);
+    expect([held.get("espp:p1"), held.get("rsu:a1")]).toEqual([100, 20]);
+    const none = settleBeforeHistory({ ...b!, opening: [], openingShares: 0 }, new Map());
+    expect(typeof none !== "string" && none.sales.map((s) => s.shares)).toEqual([100, 70]);
+  });
+
+  it("suggestAllocation prefills only a single exact lot", () => {
+    const held = heldByLot(LOTS, []);
+    expect(suggestAllocation(act("s", "SELL", "2026-01-10", 35, 80), LOTS, held)).toEqual([{ lotKey: "rsu:b1", shares: 35 }]);
+    expect(suggestAllocation(act("s", "SELL", "2026-01-10", 70, 80), LOTS, held)).toEqual([]); // a1 and a2 both hold 70
+  });
+});
+
+describe("notTracked", () => {
+  it("setNotTracked hides a lot from pending and clears again", () => {
+    const keys = ["rsu:a1"];
+    const on = setNotTracked(AWARDS, OFFERINGS, keys, true);
+    expect(on.awards[0]!.vests[0]!.notTracked).toBe(true);
+    expect(AWARDS[0]!.vests[0]!.notTracked).toBeUndefined();
+    const lots = lotsFromData(on.awards, on.offerings);
+    expect(lots.find((l) => l.key === "rsu:a1")!.notTracked).toBe(true);
+    expect(pendingGroups(lots).flatMap((g) => g.lots.map((l) => l.key))).not.toContain("rsu:a1");
+    const off = setNotTracked(on.awards, on.offerings, keys, false);
+    expect("notTracked" in off.awards[0]!.vests[0]!).toBe(false);
+    expect(pendingGroups(lotsFromData(off.awards, off.offerings)).flatMap((g) => g.lots.map((l) => l.key))).toContain("rsu:a1");
   });
 });

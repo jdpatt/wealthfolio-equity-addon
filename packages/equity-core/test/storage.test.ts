@@ -157,6 +157,23 @@ describe("sales spill", () => {
     await repo.deleteSale(2026, "sale-0001");
     expect((await repo.getSales(2026)).map((s) => s.id)).toEqual(["sale-0002"]);
   });
+  it("upsertSales batches across years; listSales and deleteSalesForActivity", async () => {
+    const { repo } = repoOf();
+    await repo.upsertSales([
+      { ...sale(3, "2027-01-05"), activityId: "act-b" },
+      { ...sale(1, "2026-02-01"), activityId: "act-a" },
+      { ...sale(2, "2026-02-01"), activityId: "act-a" },
+    ]);
+    await repo.upsertSales([{ ...sale(2, "2026-02-01"), activityId: "act-a", shares: 5 }]);
+    const all = await repo.listSales();
+    expect(all.map((s) => [s.id, s.shares])).toEqual([
+      ["sale-0001", 1],
+      ["sale-0002", 5],
+      ["sale-0003", 1],
+    ]);
+    await repo.deleteSalesForActivity("act-a", "2026-02-01");
+    expect((await repo.listSales()).map((s) => s.id)).toEqual(["sale-0003"]);
+  });
 });
 
 describe("interrupted writes + repairIndex", () => {

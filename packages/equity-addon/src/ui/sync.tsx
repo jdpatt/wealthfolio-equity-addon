@@ -1,0 +1,722 @@
+/**
+ * Keeping the addon's vests and purchases in step with Wealthfolio: reading the equity account's
+ * activities, linking or logging deliveries, mapping sales to lots, recording vests. One hook owns the
+ * state and the dialogs; the Overview review list and the Awards and ESPP rows call into it.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Badge,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Icons,
+} from "@wealthfolio/ui";
+import {
+  activityPlan,
+  allocationNote,
+  applyAllocation,
+  checkAllocation,
+  confirmVest,
+  settleBeforeHistory,
+  skipVest,
+  suggestAllocation,
+  type AccountActivity,
+  type Allocation,
+  type Award,
+  type BeforeHistory,
+  type DeliveryGroup,
+  type ISODate,
+  type LinkCandidate,
+  type Lot,
+  type LotRow,
+  type VestEvent,
+} from "equity-core";
+import { listActivities, toAccountActivity, writableAccounts, writeLotNote, type HostAccount, type HostActivity } from "../activities";
+import { fmtDate, fmtPrice, fmtShares } from "../format";
+import { holdingLabel, lotsView, todoItems, type LotsView, type SkippedItem, type TodoItem } from "../lotsView";
+import type { Runtime } from "../runtime";
+import { currentPriceFor, describeError, needsInput, parseNumber, snoozeVest, vestRow, type PricingCtx } from "../viewModel";
+import type { MenuAction } from "./menus";
+import { ErrorList, Field, Notice, SwitchField, submitOnEnter } from "./parts";
+import type { Actions, Data } from "./types";
+
+export type AccountState =
+  | { state: "loading" }
+  | { state: "none" }
+  | { state: "unusable"; name: string }
+  | { state: "ok"; account: HostAccount }
+  | { state: "error"; message: string };
+
+type Msg = { kind: "success" | "error" | "warning"; text: string };
+
+export interface Sync {
+  view: LotsView;
+  /** null until the account's activities have been read. */
+  activities: AccountActivity[] | null;
+  account: AccountState;
+  reading: boolean;
+  busy: boolean;
+  msg: Msg | null;
+  /** Everything needing the owner, in display order. */
+  todos: TodoItem[];
+  /** Review list expanded on the Overview. */
+  reviewOpen: boolean;
+  setReviewOpen(open: boolean): void;
+  read(): void;
+  openSettings(): void;
+  /** Opens the equity account's page in Wealthfolio; no-op without a usable account. */
+  openAccount(): void;
+  recordVest(award: Award, vest: VestEvent): void;
+  snoozeVest(award: Award, vest: VestEvent): void;
+  skipVest(award: Award, vest: VestEvent): void;
+  editBeforeHistory(symbol: string): void;
+  linkGroup(g: DeliveryGroup, c: LinkCandidate): void;
+  log(groups: DeliveryGroup[]): void;
+  pickLots(sale: AccountActivity): void;
+  markReceived(it: SkippedItem): void;
+  /** Keys are lot keys (`rsu:<vestId>` / `espp:<purchaseId>`). */
+  setNotTracked(keys: readonly string[], on: boolean, label: string): void;
+  lotActions(lot: Lot): MenuAction[];
+  /** Confirm, link, pick-lots, record-vest and before-history dialogs; render once. */
+  dialogs: ReactNode;
+}
+
+const EMPTY: Data = { awards: [], offerings: [], settings: {} as Data["settings"], sales: [] };
+
+export function useSync(p: {
+  data: Data | null;
+  pricing: PricingCtx | null;
+  today: ISODate;
+  actions: Actions;
+  runtime: Runtime;
+  openSettings: () => void;
+}): Sync {
+  const { actions, runtime, today, openSettings } = p;
+  const data = p.data ?? EMPTY;
+  const [account, setAccount] = useState<AccountState>({ state: "loading" });
+  const [host, setHost] = useState<HostActivity[] | null>(null);
+  const [reading, setReading] = useState(false);
+  const [msg, setMsg] = useState<Msg | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [confirmLog, setConfirmLog] = useState<DeliveryGroup[] | null>(null);
+  const [pick, setPick] = useState<AccountActivity | null>(null);
+  const [linkLot, setLinkLot] = useState<Lot | null>(null);
+  const [record, setRecord] = useState<{ award: Award; vest: VestEvent } | null>(null);
+  const [historyOf, setHistoryOf] = useState<string | null>(null);
+
+  const loaded = p.data != null;
+  const accountId = data.settings.defaultAccountId;
+  useEffect(() => {
+    if (!loaded) return;
+    let live = true;
+    runtime
+      .listAccounts()
+      .then((all) => {
+        if (!live) return;
+        const a = accountId ? all.find((x) => x.id === accountId) : undefined;
+        if (!a) setAccount({ state: "none" });
+        else if (!writableAccounts(all).some((c) => c.id === a.id)) setAccount({ state: "unusable", name: a.name });
+        else setAccount({ state: "ok", account: a });
+      })
+      .catch((e) => live && setAccount({ state: "error", message: describeError(e) }));
+    return () => {
+      live = false;
+    };
+  }, [runtime, accountId, loaded]);
+
+  const symbolKey = [...new Set([...data.awards.map((a) => a.symbol), ...data.offerings.map((o) => o.symbol)])].sort().join(",");
+  const okAccount = account.state === "ok" ? account.account : null;
+
+  const read = useCallback(async () => {
+    if (!okAccount || !symbolKey) return;
+    setReading(true);
+    try {
+      const rows: HostActivity[] = [];
+      for (const s of symbolKey.split(",")) rows.push(...(await listActivities(runtime.activities, okAccount.id, s)));
+      setHost(rows);
+    } catch (e) {
+      setMsg({ kind: "error", text: `Could not read Wealthfolio activities: ${describeError(e)}` });
+    } finally {
+      setReading(false);
+    }
+  }, [okAccount, symbolKey, runtime]);
+
+  useEffect(() => {
+    void read();
+  }, [read]);
+
+  const activities = useMemo(() => host?.map(toAccountActivity) ?? null, [host]);
+  const pricing = p.pricing;
+  const view = useMemo(() => lotsView(data, activities, (s) => (pricing ? currentPriceFor(s, pricing) : null), today), [data, activities, pricing, today]);
+  const todos = useMemo(
+    () => todoItems(view, loaded ? needsInput(data.awards, today) : [], accountProblem(account)),
+    [view, data.awards, today, account, loaded],
+  );
+
+  const run = useCallback(async (fn: () => Promise<string | null>): Promise<boolean> => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const done = await fn();
+      if (done) setMsg({ kind: "success", text: done });
+      return true;
+    } catch (e) {
+      setMsg({ kind: "error", text: describeError(e) });
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  // After each read, make the links and note mappings that need no decision (addon records only).
+  const autoDone = useRef<string>("");
+  useEffect(() => {
+    const links = view.autoLinks;
+    const sales = view.mapping?.linked ?? [];
+    const key = JSON.stringify([links, sales.map((x) => x.id)]);
+    if ((links.length === 0 && sales.length === 0) || autoDone.current === key) return;
+    autoDone.current = key;
+    const nSales = new Set(sales.map((x) => x.activityId)).size;
+    void run(async () => {
+      await actions.applyLotChanges({ link: links, sales });
+      const parts = [
+        links.length ? `linked ${links.length} ${links.length === 1 ? "delivery" : "deliveries"} to matching Wealthfolio activities` : "",
+        nSales ? `mapped ${nSales} ${nSales === 1 ? "sale" : "sales"} from lot notes` : "",
+      ].filter(Boolean);
+      return `Automatically ${parts.join(" and ")}. Use the row's menu on the Awards or ESPP tab to unlink if one is wrong.`;
+    });
+  }, [view.autoLinks, view.mapping, actions, run]);
+
+  const doLog = () =>
+    run(async () => {
+      if (!okAccount || !confirmLog) return null;
+      const results = await actions.logToWealthfolio(okAccount, activityPlan(confirmLog));
+      setConfirmLog(null);
+      await read();
+      const failed = results.filter((r) => r.error);
+      if (failed.length) {
+        setMsg({ kind: "error", text: `Logged ${results.length - failed.length} of ${results.length}. ${failed.map((f) => f.error).join(" ")}` });
+        return null;
+      }
+      return `Logged ${results.length} ${results.length === 1 ? "activity" : "activities"} to ${okAccount.name}.`;
+    });
+
+  const setNotTracked = (keys: readonly string[], on: boolean, label: string) =>
+    void run(async () => {
+      await actions.setNotTracked(keys, on);
+      return on ? `${label}: hidden from review. Restore it from the review list's hidden items.` : `${label}: back in review.`;
+    });
+
+  const byId = new Map((activities ?? []).map((a) => [a.id, a]));
+  const lotActions = (lot: Lot): MenuAction[] => {
+    const sold = new Map<string, ISODate>();
+    for (const s of view.salesByLot.get(lot.key) ?? []) if (s.activityId && !s.beforeTracking) sold.set(s.activityId, s.sellDate);
+    const name = `${fmtDate(lot.acquired)} ${lotName(lot)}`;
+    return [
+      ...(activities ? [{ label: "Link to a Wealthfolio activity...", icon: Icons.Link, onClick: () => setLinkLot(lot) }] : []),
+      ...lot.activityIds.map((id) => {
+        const a = byId.get(id);
+        return {
+          label: `Unlink ${a ? describeActivity(a) : "activity"}`,
+          onClick: () =>
+            void run(async () => {
+              await actions.applyLotChanges({ unlink: [{ lotKeys: [lot.key], activityId: id }] });
+              return `Unlinked the ${name}. Nothing changed in Wealthfolio.`;
+            }),
+        };
+      }),
+      ...[...sold].map(([activityId, date]) => ({
+        label: `Remove mapping of the ${fmtDate(date)} sale`,
+        onClick: () =>
+          void run(async () => {
+            await actions.unmapSale(activityId, date);
+            return `Removed the mapping of the ${fmtDate(date)} sale. The sale itself is unchanged in Wealthfolio.`;
+          }),
+      })),
+      ...(view.preHistory.has(lot.key) ? [{ label: "Edit shares held when the account's history starts...", onClick: () => setHistoryOf(lot.symbol) }] : []),
+      ...(lot.activityIds.length === 0 && !view.preHistory.has(lot.key)
+        ? [
+            lot.notTracked
+              ? { label: "Track in Wealthfolio again", onClick: () => setNotTracked([lot.key], false, `The ${name}`) }
+              : { label: "Don't track in Wealthfolio", onClick: () => setNotTracked([lot.key], true, `The ${name}`) },
+          ]
+        : []),
+    ];
+  };
+
+  const historyItem = historyOf ? view.beforeHistory.find((b) => b.symbol === historyOf) : undefined;
+
+  const dialogs = (
+    <>
+      <AlertDialog open={confirmLog != null} onOpenChange={(o) => !o && setConfirmLog(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Log to Wealthfolio?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {okAccount && confirmLog
+                ? `Adds ${confirmLog.length} transfer${confirmLog.length === 1 ? "" : "s"} in to ${okAccount.name}. These are real shares, so your net worth in Wealthfolio changes. You can delete them in Wealthfolio later.`
+                : ""}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {confirmLog ? (
+            <ul className="space-y-1 text-sm">
+              {confirmLog.map((g) => (
+                <li key={g.id} className="tabular-nums">
+                  {fmtDate(g.date)}: {fmtShares(g.shares)} {g.symbol} at {fmtPrice(g.unitPrice)} ({g.type === "espp" ? "ESPP purchase" : "RSU vest"})
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={busy}
+              onClick={(e) => {
+                e.preventDefault();
+                void doLog();
+              }}
+            >
+              Log
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <LinkDialog
+        lot={linkLot}
+        activities={activities ?? []}
+        onClose={() => setLinkLot(null)}
+        onLink={(lot, a) =>
+          void run(async () => {
+            await actions.applyLotChanges({ link: [{ lotKeys: [lot.key], activityId: a.id }] });
+            setLinkLot(null);
+            return `Linked the ${fmtDate(lot.acquired)} ${lotName(lot)} to ${describeActivity(a)}.`;
+          })
+        }
+      />
+
+      <PickLotsDialog
+        sale={pick}
+        view={view}
+        onClose={() => setPick(null)}
+        onSave={async (sale, allocations, writeNote) => {
+          await actions.applyLotChanges({ sales: applyAllocation(sale, allocations) });
+          let text = `Mapped the ${fmtDate(sale.date)} sale.`;
+          if (writeNote) {
+            const raw = host?.find((h) => h.id === sale.id);
+            if (raw) {
+              await writeLotNote(runtime.activities, raw, allocationNote(allocations, view.lots));
+              await read();
+              text += " The lot note was added to its comment in Wealthfolio.";
+            }
+          }
+          setPick(null);
+          setMsg({ kind: "success", text });
+        }}
+      />
+
+      <Dialog open={record != null} onOpenChange={(o) => !o && setRecord(null)}>
+        <DialogContent className="sm:max-w-xl">
+          {record && p.pricing ? (
+            <RecordVestBody
+              award={record.award}
+              vest={record.vest}
+              pricing={p.pricing}
+              onClose={() => setRecord(null)}
+              onSave={async (next) => {
+                await actions.replaceVest(record.award.id, record.vest.id, next);
+                setRecord(null);
+                setMsg({ kind: "success", text: `Recorded the ${fmtDate(record.vest.vestDate)} vest. It now shows under Vested shares on the Awards tab.` });
+              }}
+            />
+          ) : null}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={historyItem != null} onOpenChange={(o) => !o && setHistoryOf(null)}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+          {historyItem ? (
+            <BeforeHistoryBody
+              b={historyItem}
+              startHeld={new Map(view.rows.map((r) => [r.lot.key, r.lot.shares - r.soldBeforeTracking]))}
+              onClose={() => setHistoryOf(null)}
+              onSave={async (h) => {
+                const plan = settleBeforeHistory(historyItem, h);
+                if (typeof plan === "string") throw new Error(plan);
+                await actions.applyLotChanges(plan);
+                setHistoryOf(null);
+                setMsg({ kind: "success", text: `Recorded which ${historyItem.symbol} shares were in the account on ${fmtDate(historyItem.start)}. The rest count as sold or moved before then.` });
+              }}
+            />
+          ) : null}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+
+  return {
+    view,
+    activities,
+    account,
+    reading,
+    busy,
+    msg,
+    todos,
+    reviewOpen,
+    setReviewOpen,
+    read: () => void read(),
+    openSettings,
+    openAccount: () => {
+      if (!okAccount) return;
+      runtime.navigate(`/accounts/${encodeURIComponent(okAccount.id)}`).catch((e) => setMsg({ kind: "error", text: `Could not open ${okAccount.name}: ${describeError(e)}` }));
+    },
+    recordVest: (award, vest) => setRecord({ award, vest }),
+    snoozeVest: (award, vest) =>
+      void run(async () => {
+        await actions.replaceVest(award.id, vest.id, snoozeVest(vest, today));
+        return `Snoozed the ${fmtDate(vest.vestDate)} vest.`;
+      }),
+    skipVest: (award, vest) =>
+      void run(async () => {
+        await actions.replaceVest(award.id, vest.id, skipVest(vest));
+        return `Skipped the ${fmtDate(vest.vestDate)} vest.`;
+      }),
+    editBeforeHistory: setHistoryOf,
+    linkGroup: (g, c) =>
+      void run(async () => {
+        await actions.applyLotChanges({ link: [{ lotKeys: g.lots.map((l) => l.key), activityId: c.activity.id }] });
+        return `Linked ${fmtDate(g.date)} to the existing Wealthfolio activity.`;
+      }),
+    log: setConfirmLog,
+    pickLots: setPick,
+    markReceived: (it) =>
+      void run(async () => {
+        if (it.award && it.vest) await actions.replaceVest(it.award.id, it.vest.id, confirmVest(it.vest));
+        else if (it.offering && it.purchase)
+          await actions.saveOffering({ ...it.offering, purchases: it.offering.purchases.map((x) => (x.id === it.purchase!.id ? { ...x, status: "confirmed" as const } : x)) });
+        return `Marked the ${fmtDate(it.date)} ${it.type === "RSU" ? "vest" : "purchase"} as received.`;
+      }),
+    setNotTracked,
+    lotActions,
+    dialogs,
+  };
+}
+
+function accountProblem(a: AccountState): string | null {
+  switch (a.state) {
+    case "none":
+      return "Choose the account your vested and ESPP shares arrive in.";
+    case "unusable":
+      return `${a.name} is not an active account in transactions mode. Choose another.`;
+    case "error":
+      return `Could not read accounts: ${a.message}`;
+    default:
+      return null;
+  }
+}
+
+const lotName = (lot: Lot) => (lot.type === "espp" ? "ESPP purchase" : "vest");
+
+export const describeActivity = (a: AccountActivity) =>
+  `${a.type === "BUY" ? "Buy" : a.type === "TRANSFER_IN" ? "Transfer in" : a.type} ${fmtDate(a.date)}, ${fmtShares(a.quantity)} sh at ${fmtPrice(a.unitPrice)}${a.comment ? ` (${a.comment})` : ""}`;
+
+export const describeCandidate = (c: LinkCandidate) =>
+  `${c.activity.type === "BUY" ? "Buy" : "Transfer in"} ${fmtDate(c.activity.date)}, ${fmtShares(c.activity.quantity)} sh${c.quantityMatch === "exact" ? "" : c.quantityMatch === "partial" ? " (part)" : " (more)"}`;
+
+// ------------------------------------------------------------------ per-row status (Awards and ESPP tables)
+
+/** Held / sold badge, the sale dates, and a warning when the shares are not in Wealthfolio. */
+export function LotStatus({ row, sync }: { row: LotRow; sync: Sync }) {
+  const sales = sync.view.salesByLot.get(row.lot.key) ?? [];
+  const soldOn = [...new Set(sales.filter((s) => !s.beforeTracking).map((s) => s.sellDate))];
+  const missing = !row.inWealthfolio && !row.lot.notTracked && !sync.view.preHistory.has(row.lot.key) && sync.activities != null;
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <Badge variant={row.holding === "held" ? "success-subtle" : "secondary"}>{holdingLabel[row.holding]}</Badge>
+      {soldOn.length ? <span className="text-muted-foreground text-xs">sold {soldOn.map(fmtDate).join(", ")}</span> : null}
+      {row.soldBeforeTracking ? <span className="text-muted-foreground text-xs">{fmtShares(row.soldBeforeTracking)} before tracking</span> : null}
+      {row.lot.notTracked ? <Badge variant="outline">Not tracked</Badge> : null}
+      {missing ? (
+        <span className="text-warning inline-flex items-center gap-1 text-xs">
+          <Icons.AlertTriangle className="size-3.5" aria-hidden="true" />
+          Not in Wealthfolio
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+/** Unrealized gain on held shares plus realized gain on mapped sales; null when the price is unknown. */
+export function lotGain(row: LotRow): { gain: number | null; realized: number | null } {
+  const realized = row.sold > row.soldBeforeTracking ? row.realizedGain : null;
+  if (row.held > 0 && row.unrealizedGain == null) return { gain: null, realized };
+  return { gain: (row.held > 0 ? (row.unrealizedGain ?? 0) : 0) + (realized ?? 0), realized };
+}
+
+export const gainClass = (n: number | null) => (n == null ? "" : n >= 0 ? "text-success" : "text-destructive");
+
+// ------------------------------------------------------------------ dialogs
+
+function RecordVestBody(p: { award: Award; vest: VestEvent; pricing: PricingCtx; onClose: () => void; onSave: (next: VestEvent) => Promise<void> }) {
+  const { award, vest } = p;
+  const row = vestRow(award, vest, p.pricing);
+  const [shares, setShares] = useState(String(vest.shares));
+  const [fmv, setFmv] = useState(row.fmv == null ? "" : String(row.fmv));
+  const [withheld, setWithheld] = useState(String(row.withheld));
+  const [errors, setErrors] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  const save = async () => {
+    const s = parseNumber(shares);
+    const f = parseNumber(fmv);
+    const w = parseNumber(withheld);
+    const errs: string[] = [];
+    if (s == null || s < 0) errs.push("Actual shares must be zero or more.");
+    if (f == null || f < 0) errs.push("FMV must be zero or more.");
+    if (w == null || w < 0) errs.push("Withheld shares must be zero or more.");
+    if (s != null && w != null && w > s) errs.push("Withheld shares cannot exceed actual shares.");
+    setErrors(errs);
+    if (errs.length) return;
+    const confirmed = confirmVest(vest, { shares: s!, fmv: f!, sharesWithheld: w! });
+    delete confirmed.snoozedUntil;
+    setBusy(true);
+    try {
+      await p.onSave(confirmed);
+    } catch (e) {
+      setErrors([describeError(e)]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div role="form" className="space-y-4" onKeyDown={submitOnEnter(() => void save())}>
+      <DialogHeader>
+        <DialogTitle>
+          Record the {award.symbol} vest on {fmtDate(vest.vestDate)}
+        </DialogTitle>
+        <DialogDescription>
+          Award ID {award.awardNumber?.trim() || award.id}. Forecast {fmtShares(vest.shares)} shares, about {fmtShares(row.withheld)} withheld for tax. Enter what your
+          broker shows. This updates only the addon; adding the shares to Wealthfolio is the next step in the review list.
+        </DialogDescription>
+      </DialogHeader>
+      {row.fmv == null ? <Notice kind="warning">No price is available for this date. Enter the FMV yourself.</Notice> : null}
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Actual shares" type="number" value={shares} onChange={setShares} />
+        <Field label="FMV per share" type="number" value={fmv} onChange={setFmv} />
+        <Field label="Shares withheld" type="number" value={withheld} onChange={setWithheld} />
+      </div>
+      <ErrorList errors={errors} />
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={p.onClose} disabled={busy}>
+          Cancel
+        </Button>
+        <Button type="button" onClick={() => void save()} disabled={busy}>
+          Save actuals
+        </Button>
+      </DialogFooter>
+    </div>
+  );
+}
+
+/**
+ * Lots acquired before the equity account's first activity: the owner says how many shares of each were
+ * still in the account then (they make up the opening position); the rest were sold or moved before.
+ */
+function BeforeHistoryBody(p: {
+  b: BeforeHistory & { settled: boolean };
+  /** Per lot: shares not marked as sold or moved before tracking (the saved answer, for editing). */
+  startHeld: ReadonlyMap<string, number>;
+  onClose: () => void;
+  onSave: (h: Map<string, number>) => Promise<void>;
+}) {
+  const { b } = p;
+  const [qty, setQty] = useState<Record<string, string>>(() => (b.settled ? Object.fromEntries(b.lots.map((l) => [l.key, String(p.startHeld.get(l.key) ?? 0)])) : {}));
+  const [errors, setErrors] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const total = b.lots.reduce((a, l) => a + (parseNumber(qty[l.key] ?? "") ?? 0), 0);
+
+  const save = async () => {
+    const m = new Map<string, number>();
+    for (const l of b.lots) {
+      const n = parseNumber(qty[l.key] ?? "");
+      if (n == null && (qty[l.key] ?? "").trim()) return setErrors([`Shares for ${l.acquired} must be a number.`]);
+      if (n) m.set(l.key, n);
+    }
+    setErrors([]);
+    setBusy(true);
+    try {
+      await p.onSave(m);
+    } catch (e) {
+      setErrors([describeError(e)]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div role="form" className="space-y-4" onKeyDown={submitOnEnter(() => void save())}>
+      <DialogHeader>
+        <DialogTitle>
+          {b.symbol} vests and purchases from before {fmtDate(b.start)}
+        </DialogTitle>
+        <DialogDescription>
+          {b.opening.length
+            ? `Wealthfolio's history for this account starts with ${b.opening.map((o) => `${fmtShares(o.quantity)} shares on ${fmtDate(o.date)}${o.comment ? ` ("${o.comment}")` : ""}`).join(" and ")}. Enter how many shares of each that included; leave the others empty. Everything else counts as sold or moved before then.`
+            : "None of these were in the account when its history starts. Save to count them as sold or moved before then."}
+        </DialogDescription>
+      </DialogHeader>
+      <div className="grid gap-3 sm:grid-cols-3">
+        {b.lots.map((l) => (
+          <Field
+            key={l.key}
+            label={`${l.type === "espp" ? "ESPP" : "RSU"} ${fmtDate(l.acquired)}`}
+            type="number"
+            value={qty[l.key] ?? ""}
+            onChange={(v) => setQty({ ...qty, [l.key]: v })}
+            hint={`${fmtShares(l.shares)} received`}
+          />
+        ))}
+      </div>
+      <div className={`text-sm tabular-nums ${Math.abs(total - b.openingShares) < 1e-6 ? "text-success" : "text-muted-foreground"}`}>
+        {fmtShares(total)} of {fmtShares(b.openingShares)} shares
+      </div>
+      <ErrorList errors={errors} />
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={p.onClose} disabled={busy}>
+          Cancel
+        </Button>
+        <Button type="button" onClick={() => void save()} disabled={busy}>
+          Save
+        </Button>
+      </DialogFooter>
+    </div>
+  );
+}
+
+function PickLotsDialog(p: { sale: AccountActivity | null; view: LotsView; onClose: () => void; onSave: (sale: AccountActivity, allocations: Allocation[], writeNote: boolean) => Promise<void> }) {
+  return (
+    <Dialog open={p.sale != null} onOpenChange={(o) => !o && p.onClose()}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">{p.sale ? <PickLotsBody {...p} sale={p.sale} /> : null}</DialogContent>
+    </Dialog>
+  );
+}
+
+function PickLotsBody({ sale, view, onClose, onSave }: { sale: AccountActivity; view: LotsView; onClose: () => void; onSave: (sale: AccountActivity, allocations: Allocation[], writeNote: boolean) => Promise<void> }) {
+  const choices = view.lots.filter((l) => l.symbol === sale.symbol && l.acquired <= sale.date && (view.held.get(l.key) ?? 0) > 0);
+  const [qty, setQty] = useState<Record<string, string>>(() => Object.fromEntries(suggestAllocation(sale, view.lots, view.held).map((a) => [a.lotKey, String(a.shares)])));
+  const [writeNote, setWriteNote] = useState(false);
+  const [errors, setErrors] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  const save = async () => {
+    const allocations: Allocation[] = [];
+    for (const l of choices) {
+      const raw = qty[l.key]?.trim();
+      if (!raw) continue;
+      const n = parseNumber(raw);
+      if (n == null) return setErrors([`Shares for ${l.acquired} must be a number.`]);
+      if (n > 0) allocations.push({ lotKey: l.key, shares: n });
+    }
+    const err = checkAllocation(sale, allocations, view.lots, view.held);
+    setErrors(err ? [err] : []);
+    if (err) return;
+    setBusy(true);
+    try {
+      await onSave(sale, allocations, writeNote);
+    } catch (e) {
+      setErrors([describeError(e)]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div role="form" className="space-y-4" onKeyDown={submitOnEnter(() => void save())}>
+      <DialogHeader>
+        <DialogTitle>Pick lots for the {fmtDate(sale.date)} sale</DialogTitle>
+        <DialogDescription>
+          {fmtShares(sale.quantity)} {sale.symbol} sold at {fmtPrice(sale.unitPrice)}. Enter the shares taken from each vest or purchase, as chosen at your broker.
+        </DialogDescription>
+      </DialogHeader>
+      {choices.length === 0 ? <Notice kind="warning">No held shares of {sale.symbol} were acquired on or before this sale.</Notice> : null}
+      <div className="grid gap-3 sm:grid-cols-2">
+        {choices.map((l) => (
+          <Field
+            key={l.key}
+            label={`${l.type === "espp" ? "ESPP" : "RSU"} ${fmtDate(l.acquired)}`}
+            type="number"
+            value={qty[l.key] ?? ""}
+            onChange={(v) => setQty({ ...qty, [l.key]: v })}
+            hint={`${fmtShares(view.held.get(l.key) ?? 0)} held · cost ${fmtPrice(l.cost)}`}
+          />
+        ))}
+      </div>
+      <SwitchField label="Also add the lot note to the sale's comment in Wealthfolio" checked={writeNote} onChange={setWriteNote} hint="Changes only the comment of that sale. Off by default." />
+      <ErrorList errors={errors} />
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
+          Cancel
+        </Button>
+        <Button type="button" onClick={() => void save()} disabled={busy || choices.length === 0}>
+          Save mapping
+        </Button>
+      </DialogFooter>
+    </div>
+  );
+}
+
+/** Links one lot to any transfer in or buy of its symbol, e.g. an "Opening position" that holds several lots. */
+function LinkDialog({ lot, activities, onClose, onLink }: { lot: Lot | null; activities: readonly AccountActivity[]; onClose: () => void; onLink: (lot: Lot, a: AccountActivity) => void }) {
+  const choices = lot
+    ? activities.filter((a) => a.symbol === lot.symbol && (a.type === "TRANSFER_IN" || a.type === "BUY") && !lot.activityIds.includes(a.id)).sort((a, b) => (a.date < b.date ? -1 : 1))
+    : [];
+  return (
+    <Dialog open={lot != null} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+        {lot ? (
+          <div className="space-y-4">
+            <DialogHeader>
+              <DialogTitle>
+                Link the {fmtDate(lot.acquired)} {lotName(lot)}
+              </DialogTitle>
+              <DialogDescription>
+                {fmtShares(lot.shares)} {lot.symbol} received. Pick the Wealthfolio activity that records these shares. One activity can cover several, such as an opening
+                position. Nothing changes in Wealthfolio.
+              </DialogDescription>
+            </DialogHeader>
+            {choices.length === 0 ? <Notice kind="warning">No transfers in or buys of {lot.symbol} in the equity account.</Notice> : null}
+            <ul className="space-y-2">
+              {choices.map((a) => (
+                <li key={a.id} className="flex items-center justify-between gap-3 text-sm">
+                  <span className="tabular-nums">{describeActivity(a)}</span>
+                  <Button size="sm" variant="outline" onClick={() => onLink(lot, a)}>
+                    Link
+                  </Button>
+                </li>
+              ))}
+            </ul>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={onClose}>
+                Cancel
+              </Button>
+            </DialogFooter>
+          </div>
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  );
+}

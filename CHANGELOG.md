@@ -2,6 +2,21 @@
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.0] - 2026-12-03
+
+### Added
+- Wealthfolio sync for shares you actually received. Choose the equity account in Settings; the addon reads its activities and links each vest and ESPP purchase to the transfer in or buy that recorded it (automatically when the match is unambiguous). Log adds a transfer in for shares not yet in Wealthfolio, after a confirmation.
+- Sales mapped to lots: a lot note in the sale's comment (`lot:RSU:2026-03-15=40`) maps it automatically, or pick the lots by hand. Shares held, sale dates and realized gain per vest and purchase.
+- Lots from before the account's history: say which made up the opening position; the rest count as sold or moved before tracking.
+- Review list on the Overview behind an amber banner: vests to record, shares to link or log, sales to map, skipped items. "Don't track in Wealthfolio" and "Keep skipped" hide an item; hidden items can be restored.
+- Awards: Vested shares table. ESPP: Held column, held value and gain including mapped sales.
+- ⋮ menu: Review Wealthfolio items, and a link to the equity account in Wealthfolio.
+- New permissions: `activities` (search, checkImport, import, update).
+
+### Changed
+- Owned shares on the Overview subtract mapped sales.
+- The per-vest "Needs your input" cards are now rows in the review list; Record actuals opens a dialog.
+
 ## [0.2.2] - 2026-12-02
 
 ### Fixed

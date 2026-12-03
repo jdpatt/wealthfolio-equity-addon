@@ -55,10 +55,10 @@ Derived from `packages/equity-core/src` and `packages/equity-addon/src/viewModel
 
 ## Owned and unvested
 
-- Owned = confirmed RSU net shares (shares - withheld) + confirmed ESPP purchase shares.
+- Owned = shares held across lots: confirmed RSU net shares (shares - withheld) and confirmed ESPP purchase shares, minus mapped sales and shares sold or moved before tracking.
 - Unvested = forecast RSU vests on or before the leave date, gross shares, valued at the current price.
 - Total = owned + unvested. Prices are per symbol.
-- These figures exist only inside the addon. Nothing is written to Wealthfolio, so net worth is unchanged.
+- These figures exist only inside the addon. Unvested and forecast shares are never written to Wealthfolio.
 
 ## Next vest and coming up
 
@@ -82,11 +82,23 @@ Derived from `packages/equity-core/src` and `packages/equity-addon/src/viewModel
 
 ## RSU holding period
 
-- `equity-core` marks a sale long-term only if it is more than 1 year after the vest date, else short-term. The addon UI does not use this yet.
-- `equity-core` also contains tax and sell-or-wait helpers and a sales store. The UI does not use them. Tax rates were removed from settings in 0.2.0.
+- A sale is long-term only if it is more than 1 year after the vest date (the "Long-term from" column is vest date + 1 year + 1 day), else short-term.
+- `equity-core` also contains tax and sell-or-wait helpers. The UI does not use them. Tax rates were removed from settings in 0.2.0.
+
+## Lots and Wealthfolio
+
+- A lot is a confirmed vest (net shares, cost = FMV at vest) or a confirmed ESPP purchase (shares, cost = price paid). Lots of one RSU vest date and FMV form one delivery.
+- Equity account: the account your shares arrive in (Settings). It must be active and in transactions mode.
+- A lot is in Wealthfolio when it is linked to one of that account's activities. Link candidates are a transfer in or buy of the symbol within 3 days of the lot date. A delivery with exactly one exact-quantity candidate, which is exact for no other delivery, is linked automatically. Linking changes only the addon.
+- Log adds an external transfer in at the vest FMV or ESPP price, after a confirmation, and links it. Wealthfolio skips a row it already imported from the addon, but not a duplicate of a hand-entered row, so link those instead.
+- Don't track in Wealthfolio (`notTracked`): the lot is never offered for linking or logging. "Keep skipped" sets the same flag on a skipped vest or purchase. Both can be restored.
+- History start: the date of the symbol's first activity in the account. Lots before it are settled once: say how many shares of each were in the account at the start (the opening position); the rest are recorded as sold or moved before tracking, with no sell price and no realized gain.
+- Sales: each SELL of the symbol in the account is mapped to lots. A comment note `lot:RSU:<vest date>=<shares>` or `lot:ESPP:<purchase date>=<shares>` (several separated by commas) maps it automatically; otherwise pick lots by hand. When exactly one lot holds exactly the sold quantity it is suggested. There is no FIFO default.
+- Held = lot shares - mapped sales - sold before tracking. Realized gain = (sale price - cost) x shares over mapped sales; for ESPP the ordinary-income part is shown separately.
 
 ## Storage
 
+- Vests and purchases carry `activityIds` (linked Wealthfolio activities) and optional `notTracked`. Sales carry `activityId`, the lot (`sourceType`, `sourceId`), shares and sell price, or `beforeTracking`.
 - Keys: `eq:index`, `eq:settings`, `eq:award:<id>`, `eq:espp:<id>`, `eq:sales:<year>` (further chunks `eq:sales:<year>:<n>`), `eq:cache:prices`.
 - Values are JSON text. The index lists award ids, offering ids, sale chunk counts and modified stamps. Ids match `[A-Za-z0-9_.-]`, up to 64 characters.
 - Size cap: 250,000 bytes for the whole serialized row `{addon_id, key, value}`, measured in UTF-8. Over it, saving throws `ValueTooLargeError` and nothing is written. Sales split into chunks to stay under it.

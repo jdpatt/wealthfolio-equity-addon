@@ -33,12 +33,14 @@ export interface HostActivity {
 export interface ImportRow {
   accountId: string;
   currency: string;
-  activityType: "TRANSFER_IN";
+  activityType: "TRANSFER_IN" | "SELL";
   date: string;
   symbol: string;
   quantity: number;
   unitPrice: number;
-  isExternal: true;
+  fee?: number;
+  amount?: number;
+  isExternal: boolean;
   sourceRecordId: string;
   comment: string;
   metadata: Record<string, unknown>;
@@ -108,7 +110,9 @@ export function importRows(plan: readonly ActivityPlanRow[], account: HostAccoun
     symbol: r.symbol,
     quantity: r.quantity,
     unitPrice: r.unitPrice,
-    isExternal: true,
+    ...(r.fee != null ? { fee: r.fee } : {}),
+    ...(r.amount != null ? { amount: r.amount } : {}),
+    isExternal: r.isExternal,
     sourceRecordId: r.sourceRecordId,
     comment: r.comment,
     metadata: { lotKeys: r.lotKeys },

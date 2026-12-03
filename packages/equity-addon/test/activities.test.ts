@@ -102,6 +102,14 @@ describe("activities adapter", () => {
     ]);
   });
 
+  it("logDeliveries writes a SELL with fee, proceeds and the lot note, not as an external transfer", async () => {
+    const api = fakeApi();
+    const sell: ActivityPlanRow = { sourceRecordId: "sell-x", activityType: "SELL", symbol: "ACME", date: "2026-12-01", quantity: 10, unitPrice: 60, isExternal: false, fee: 5, amount: 595, lotKeys: ["rsu:v1"], comment: "lot:RSU:2026-03-15=10" };
+    const r = await logDeliveries(api, TXN, [sell], "equity-comp");
+    expect(api.imported[0]).toMatchObject({ activityType: "SELL", isExternal: false, quantity: 10, unitPrice: 60, fee: 5, amount: 595, comment: "lot:RSU:2026-03-15=10" });
+    expect(r[0]!.activityId).toBe("new-0");
+  });
+
   it("logDeliveries links a row skipped as already imported to the stored activity", async () => {
     const api = fakeApi([host({ id: "old-1", sourceRecordId: storedRecordId("equity-comp", "v1") })]);
     const r = await logDeliveries(api, TXN, [row("v1", "2026-03-15", 70), row("v2", "2026-06-15", 35)], "equity-comp");

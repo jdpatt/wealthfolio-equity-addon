@@ -43,10 +43,14 @@ export const createEnable = (today: () => string = () => localToday()): AddonEna
     prices,
     log,
     setAwaiting: setLabel,
+    navigate: (route) => ctx.api.navigation.navigate(route),
     async listAccounts() {
       const accounts = await ctx.api.accounts.getAll();
-      return accounts.map((a) => ({ id: a.id, name: a.name, currency: a.currency }));
+      return accounts.map((a) => ({ id: a.id, name: a.name, currency: a.currency, trackingMode: a.trackingMode, isActive: a.isActive, isArchived: a.isArchived }));
     },
+    // The SDK types are structurally wider; the adapter declares only what it uses.
+    activities: ctx.api.activities as unknown as Runtime["activities"],
+    addonId: ADDON_ID,
   };
 
   const Page = () => <App runtime={runtime} />;

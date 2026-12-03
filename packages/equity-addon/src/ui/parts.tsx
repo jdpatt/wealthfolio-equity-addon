@@ -105,13 +105,14 @@ export function SelectField<T extends string>(p: {
   options: readonly Option<T>[];
   onChange: (v: T) => void;
   className?: string;
+  hint?: string;
 }) {
   const id = useId();
   return (
     <div className={`space-y-1.5 ${p.className ?? ""}`}>
       <Label htmlFor={id}>{p.label}</Label>
       <Select value={p.value} items={[...p.options]} onValueChange={(v) => p.onChange(v as T)}>
-        <SelectTrigger id={id} aria-label={p.label} className="w-full">
+        <SelectTrigger id={id} aria-label={p.label} aria-describedby={p.hint ? `${id}-hint` : undefined} className="w-full">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -122,6 +123,11 @@ export function SelectField<T extends string>(p: {
           ))}
         </SelectContent>
       </Select>
+      {p.hint ? (
+        <p id={`${id}-hint`} className="text-muted-foreground text-xs">
+          {p.hint}
+        </p>
+      ) : null}
     </div>
   );
 }

@@ -25,6 +25,8 @@ export interface Lot {
   /** Per share: FMV at vest for RSU, price paid for ESPP. */
   cost: number;
   activityIds: readonly string[];
+  /** Owner chose not to track these shares in Wealthfolio. */
+  notTracked: boolean;
   /** ESPP only: the inputs of the income split. */
   espp?: EsppLot;
 }
@@ -51,6 +53,7 @@ export function lotsFromData(awards: readonly Award[], offerings: readonly EsppO
         shares,
         cost: v.actualFmv ?? v.estFmv,
         activityIds: v.activityIds,
+        notTracked: v.notTracked === true,
       });
     }
   }
@@ -67,6 +70,7 @@ export function lotsFromData(awards: readonly Award[], offerings: readonly EsppO
         shares: p.shares,
         cost: p.price,
         activityIds: p.activityIds ?? [],
+        notTracked: p.notTracked === true,
         espp: {
           offeringDate: o.offeringDate,
           offeringFmv: o.offeringFmv,
@@ -144,9 +148,30 @@ export function deliveryGroups(lots: readonly Lot[]): DeliveryGroup[] {
   return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1));
 }
 
-/** Lots not yet in Wealthfolio (no activity id), grouped into deliveries. */
+/** Lots not yet in Wealthfolio (no activity id, not marked not tracked), grouped into deliveries. */
 export function pendingGroups(lots: readonly Lot[]): DeliveryGroup[] {
-  return deliveryGroups(lots.filter((l) => l.activityIds.length === 0));
+  return deliveryGroups(lots.filter((l) => l.activityIds.length === 0 && !l.notTracked));
+}
+
+/**
+ * Sets or clears `notTracked` on the vests and purchases behind `keys` (`rsu:<vestId>` / `espp:<purchaseId>`,
+ * the lot key scheme). Returns new arrays; inputs are untouched.
+ */
+export function setNotTracked(
+  awards: readonly Award[],
+  offerings: readonly EsppOffering[],
+  keys: readonly string[],
+  on: boolean,
+): { awards: Award[]; offerings: EsppOffering[] } {
+  const ks = new Set(keys);
+  const flag = <T extends { notTracked?: true }>(x: T): T => {
+    const { notTracked: _drop, ...rest } = x;
+    return (on ? { ...rest, notTracked: true } : rest) as T;
+  };
+  return {
+    awards: awards.map((a) => ({ ...a, vests: a.vests.map((v) => (ks.has(lotKey("rsu", v.id)) ? flag(v) : v)) })),
+    offerings: offerings.map((o) => ({ ...o, purchases: o.purchases.map((p) => (ks.has(lotKey("espp", p.id)) ? flag(p) : p)) })),
+  };
 }
 
 /** One activity to write: an external TRANSFER_IN of the delivered shares. */
@@ -174,6 +199,24 @@ export function activityPlan(groups: readonly DeliveryGroup[]): ActivityPlanRow[
     lotKeys: g.lots.map((l) => l.key),
     comment: g.type === "espp" ? `ESPP purchase ${g.date}` : `RSU vest ${g.date}`,
   }));
+}
+
+/** Removes `activityId` from the vests and purchases behind `lotKeys` (undo a wrong link). */
+export function detachActivity(
+  awards: readonly Award[],
+  offerings: readonly EsppOffering[],
+  lotKeys: readonly string[],
+  activityId: string,
+): { awards: Award[]; offerings: EsppOffering[] } {
+  const keys = new Set(lotKeys);
+  const drop = (ids: readonly string[] | undefined) => (ids ?? []).filter((x) => x !== activityId);
+  return {
+    awards: awards.map((a) => ({ ...a, vests: a.vests.map((v) => (keys.has(lotKey("rsu", v.id)) ? { ...v, activityIds: drop(v.activityIds) } : v)) })),
+    offerings: offerings.map((o) => ({
+      ...o,
+      purchases: o.purchases.map((p) => (keys.has(lotKey("espp", p.id)) ? { ...p, activityIds: drop(p.activityIds) } : p)),
+    })),
+  };
 }
 
 /** Records `activityId` on the vests and purchases behind `lotKeys`. Returns new arrays; inputs are untouched. */
@@ -244,6 +287,88 @@ export function linkCandidates(
 
 /** Every activity id already recorded on a lot. */
 export const linkedActivityIds = (lots: readonly Lot[]): Set<string> => new Set(lots.flatMap((l) => l.activityIds));
+
+export interface Link {
+  lotKeys: string[];
+  activityId: string;
+}
+
+/**
+ * Links safe to make without asking: the delivery has exactly one exact-quantity candidate, and that
+ * activity is an exact candidate of no other delivery.
+ */
+export function exactMatches(items: readonly { group: DeliveryGroup; candidates: readonly LinkCandidate[] | null }[]): Link[] {
+  const exact = items.map((i) => (i.candidates ?? []).filter((c) => c.quantityMatch === "exact"));
+  const uses = new Map<string, number>();
+  for (const e of exact) for (const c of e) uses.set(c.activity.id, (uses.get(c.activity.id) ?? 0) + 1);
+  return items.flatMap((i, n) =>
+    exact[n]!.length === 1 && uses.get(exact[n]![0]!.activity.id) === 1 ? [{ lotKeys: i.group.lots.map((l) => l.key), activityId: exact[n]![0]!.activity.id }] : [],
+  );
+}
+
+/** First date the account has any activity of `symbol`: lots acquired before it predate the account's history. */
+export function historyStart(activities: readonly AccountActivity[], symbol: string): ISODate | null {
+  let first: ISODate | null = null;
+  for (const a of activities) if (a.symbol === symbol && (first == null || a.date < first)) first = a.date;
+  return first;
+}
+
+export interface BeforeHistory {
+  symbol: string;
+  /** The account's first date for the symbol. */
+  start: ISODate;
+  /** Lots acquired before `start`, oldest first. */
+  lots: Lot[];
+  /** Transfers in / buys on `start` that bring in shares of those lots (an opening position). */
+  opening: AccountActivity[];
+  openingShares: number;
+}
+
+/** Per symbol: the lots that predate the account's history and the opening activities that hold them. */
+export function beforeHistory(lots: readonly Lot[], activities: readonly AccountActivity[]): BeforeHistory[] {
+  const out: BeforeHistory[] = [];
+  for (const symbol of new Set(lots.map((l) => l.symbol))) {
+    const start = historyStart(activities, symbol);
+    if (!start) continue;
+    const early = lots.filter((l) => l.symbol === symbol && l.acquired < start);
+    if (early.length === 0) continue;
+    const opening = activities.filter((a) => a.symbol === symbol && a.date === start && (a.type === "TRANSFER_IN" || a.type === "BUY"));
+    out.push({ symbol, start, lots: early, opening, openingShares: opening.reduce((a, x) => a + x.quantity, 0) });
+  }
+  return out;
+}
+
+export interface SettlePlan {
+  /** Lots still held at the start: linked to the opening activities. */
+  link: Link[];
+  /** Lots with none held at the start: any link to the opening activities is removed. */
+  unlink: Link[];
+  /** One "sold or moved before tracking" record per lot (0 shares when all of it was held). */
+  sales: SaleEvent[];
+}
+
+/**
+ * Settles the lots that predate the account's history in one step. `heldAtStart` is the owner's answer
+ * to "which lots made up the opening position"; it must add up to the opening shares. The rest of each
+ * lot is recorded as sold or moved before tracking. Returns a reason instead when the answer is invalid.
+ */
+export function settleBeforeHistory(b: BeforeHistory, heldAtStart: ReadonlyMap<string, number>): SettlePlan | string {
+  let total = 0;
+  for (const l of b.lots) {
+    const h = heldAtStart.get(l.key) ?? 0;
+    if (!(h >= 0) || h > l.shares + EPS) return `The ${l.acquired} lot has only ${l.shares} shares`;
+    total += h;
+  }
+  if (Math.abs(total - b.openingShares) > EPS) return `Lots add up to ${total} shares; the opening position has ${b.openingShares}`;
+  const ids = b.opening.map((a) => a.id);
+  const held = b.lots.filter((l) => (heldAtStart.get(l.key) ?? 0) > EPS).map((l) => l.key);
+  const none = b.lots.filter((l) => !((heldAtStart.get(l.key) ?? 0) > EPS)).map((l) => l.key);
+  return {
+    link: held.length ? ids.map((activityId) => ({ lotKeys: held, activityId })) : [],
+    unlink: none.length ? ids.map((activityId) => ({ lotKeys: none, activityId })) : [],
+    sales: b.lots.map((l) => beforeTrackingSale(l, Math.max(0, l.shares - (heldAtStart.get(l.key) ?? 0)))),
+  };
+}
 
 // ------------------------------------------------------------- lot notes and sale allocation
 
@@ -319,6 +444,12 @@ export function allocateFromNote(sale: AccountActivity, lots: readonly Lot[], he
     if (need > EPS) return { ok: false, reason: `${label}: only ${t.shares - need} of ${t.shares} shares held` };
   }
   return { ok: true, allocations };
+}
+
+/** A prefill for picking by hand: the one lot whose held shares equal the sale exactly, if there is exactly one. */
+export function suggestAllocation(sale: AccountActivity, lots: readonly Lot[], held: ReadonlyMap<string, number>): Allocation[] {
+  const exact = lots.filter((l) => l.symbol === sale.symbol && l.acquired <= sale.date && Math.abs((held.get(l.key) ?? 0) - sale.quantity) < EPS);
+  return exact.length === 1 ? [{ lotKey: exact[0]!.key, shares: sale.quantity }] : [];
 }
 
 /**
@@ -402,12 +533,30 @@ export function mapSales(lots: readonly Lot[], existing: readonly SaleEvent[], a
 
 // ------------------------------------------------------------- lot summary
 
+/**
+ * Records `shares` of a lot as sold or moved before Wealthfolio tracked the account. One record per lot
+ * (stable id), so marking again replaces it.
+ */
+export function beforeTrackingSale(lot: Lot, shares: number): SaleEvent {
+  return {
+    id: `s-bt-${shortHash(lot.key)}`,
+    sourceType: lot.type,
+    sourceId: lot.sourceId,
+    sellDate: lot.acquired,
+    shares,
+    sellPrice: 0,
+    beforeTracking: true,
+  };
+}
+
 export type LotHolding = "held" | "partly-sold" | "sold";
 
 export interface LotRow {
   lot: Lot;
   inWealthfolio: boolean;
+  /** All shares out, including `soldBeforeTracking`. */
   sold: number;
+  soldBeforeTracking: number;
   held: number;
   /** Cost of the held shares. */
   heldCost: number;
@@ -439,6 +588,7 @@ export function lotSummary(lots: readonly Lot[], sales: readonly SaleEvent[], pr
     let realizedGain = 0;
     let realizedOrdinary = 0;
     for (const s of ls) {
+      if (s.beforeTracking) continue;
       if (lot.espp) {
         const split = esppIncomeSplit({ ...lot.espp, shares: s.shares }, s.sellDate, s.sellPrice);
         realizedGain += split.totalGain;
@@ -455,6 +605,7 @@ export function lotSummary(lots: readonly Lot[], sales: readonly SaleEvent[], pr
       lot,
       inWealthfolio: lot.activityIds.length > 0,
       sold,
+      soldBeforeTracking: ls.reduce((a, s) => a + (s.beforeTracking ? s.shares : 0), 0),
       held,
       heldCost,
       heldValue,

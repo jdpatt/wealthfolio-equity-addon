@@ -9,6 +9,9 @@ import { runBoot } from "../src/boot";
 import { PriceService, type Runtime } from "../src/runtime";
 import { AwardsTab } from "../src/ui/AwardsTab";
 import { EsppTab } from "../src/ui/EsppTab";
+import type { Sync } from "../src/ui/sync";
+import { lotsView, todoItems } from "../src/lotsView";
+import { needsInput } from "../src/viewModel";
 import { OverviewTab } from "../src/ui/OverviewTab";
 import type { Actions, Openers, TabProps } from "../src/ui/types";
 import { resolveAll } from "../src/prices";
@@ -33,21 +36,48 @@ async function props(): Promise<TabProps> {
     { ACME: { symbol: "ACME", assetId: null, quotes: [], status: "missing", lookupFailed: false, cachedAt: null, cachedQuotes: [] } },
     settings.manualPrices,
   );
-  const runtime = { repo, today: () => TODAY, bootError: null, prices: new PriceService({} as never), listAccounts: async () => [], setAwaiting: () => {}, log: () => {} } as Runtime;
+  const runtime = { repo, today: () => TODAY, bootError: null, prices: new PriceService({} as never), listAccounts: async () => [], activities: {} as never, addonId: "equity-comp", setAwaiting: () => {}, log: () => {}, navigate: async () => {} } as Runtime;
   const noop = async () => {};
-  const actions: Actions = { saveAward: noop, deleteAward: noop, saveOffering: noop, deleteOffering: noop, saveSettings: noop as (s: Settings) => Promise<void>, replaceVest: noop, reload: noop, refreshPrices: noop };
+  const actions: Actions = { saveAward: noop, deleteAward: noop, saveOffering: noop, deleteOffering: noop, saveSettings: noop as (s: Settings) => Promise<void>, replaceVest: noop, reload: noop, refreshPrices: noop, applyLotChanges: noop, setNotTracked: noop, removeSale: noop, logToWealthfolio: async () => [], unmapSale: noop };
   const open: Openers = { editAward: () => {}, deleteAward: () => {}, editOffering: () => {}, deleteOffering: () => {} };
-  return { data: { awards, offerings, settings }, prices, pricing: { today: TODAY, prices, settings }, today: TODAY, actions, runtime, open };
+  const data = { awards, offerings, settings, sales: [] };
+  const view = lotsView(data, null, () => null, TODAY);
+  const noopFn = () => {};
+  const sync: Sync = {
+    view,
+    activities: null,
+    account: { state: "none" },
+    reading: false,
+    busy: false,
+    msg: null,
+    todos: todoItems(view, needsInput(awards, TODAY), "Choose the account your vested and ESPP shares arrive in."),
+    reviewOpen: true,
+    setReviewOpen: noopFn,
+    read: noopFn,
+    openSettings: noopFn,
+    openAccount: noopFn,
+    recordVest: noopFn,
+    snoozeVest: noopFn,
+    skipVest: noopFn,
+    editBeforeHistory: noopFn,
+    linkGroup: noopFn,
+    log: noopFn,
+    pickLots: noopFn,
+    markReceived: noopFn,
+    setNotTracked: noopFn,
+    lotActions: () => [],
+    dialogs: null,
+  };
+  return { data, prices, pricing: { today: TODAY, prices, settings }, today: TODAY, actions, runtime, open, sync };
 }
 
 /** Server-render smoke test: each tab renders from the synthetic ACME fixture and shows its landmarks. */
 describe("tab render smoke", () => {
   it("Overview: needs-input cards, equity donut card, breakdown table, next vest", async () => {
     const out = html(OverviewTab, await props());
-    expect(out).toContain("Needs your input (3)");
+    expect(out).toMatch(/\d+ items need your attention/);
     expect(out).toContain("Record actuals");
-    expect(out).toContain("Not yet");
-    expect(out).toContain("Skip");
+    expect(out).toContain("Vesting");
     expect(out).toContain("Equity today");
     expect(out).toContain("ACME ·"); // current price chip
     for (const label of ["Total owned", "ESPP shares", "Vested award shares", "Total unvested", "Unvested RSUs"]) expect(out).toContain(label);
@@ -69,9 +99,22 @@ describe("tab render smoke", () => {
     expect(out).toContain("Actions for award A-1001");
   });
 
+  it("Overview: review list asks for the account and lists deliveries not in Wealthfolio", async () => {
+    const out = html(OverviewTab, await props());
+    expect(out).toContain("Choose the account your vested and ESPP shares arrive in.");
+    expect(out).toContain("Open Settings");
+    expect(out).toContain("Not in Wealthfolio");
+    expect(out).toContain("Choose the equity account first");
+  });
+
+  it("Awards: vested shares table with held, gain and status", async () => {
+    const out = html(AwardsTab, await props());
+    for (const h of ["Vested shares", "Vest date", "Received", "Held", "FMV at vest", "Held value", "Long-term from", "Status"]) expect(out).toContain(h);
+  });
+
   it("ESPP: purchases table with status badges, and no sell-now-vs-wait panel", async () => {
     const out = html(EsppTab, await props());
-    for (const c of ["Purchase date", "Offering date", "Shares", "Subscription price", "Purchase FMV", "Purchase price", "Amount paid", "Current value", "Gain", "Qualifying date", "Status"]) expect(out).toContain(c);
+    for (const c of ["Purchase date", "Offering date", "Shares", "Held", "Subscription price", "Purchase FMV", "Purchase price", "Amount paid", "Current value", "Gain", "Qualifying date", "Status"]) expect(out).toContain(c);
     expect(out).toMatch(/Qualified|Not yet \(\d+ days?\)/);
     expect(out).not.toContain("Sell now vs wait");
   });

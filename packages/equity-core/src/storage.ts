@@ -342,6 +342,35 @@ export class EquityRepository {
     await this.saveSales(year, all);
   }
 
+  /** Every stored sale, oldest year first. */
+  async listSales(): Promise<SaleEvent[]> {
+    const years = Object.keys((await this.getIndex()).saleChunks).map(Number).sort((a, b) => a - b);
+    const out: SaleEvent[] = [];
+    for (const y of years) out.push(...(await this.getSales(y)));
+    return out;
+  }
+
+  /** Inserts or replaces many sales by id, writing each year touched once. */
+  async upsertSales(sales: readonly SaleEvent[]): Promise<void> {
+    const byYear = new Map<number, SaleEvent[]>();
+    for (const s of sales) byYear.set(yearOf(s.sellDate), [...(byYear.get(yearOf(s.sellDate)) ?? []), s]);
+    for (const [year, batch] of byYear) {
+      const ids = new Set(batch.map((s) => s.id));
+      const all = [...(await this.getSales(year)).filter((s) => !ids.has(s.id)), ...batch];
+      all.sort((a, b) => (a.sellDate < b.sellDate ? -1 : a.sellDate > b.sellDate ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      await this.saveSales(year, all);
+    }
+  }
+
+  /** Removes every sale recorded from one Wealthfolio activity (unmapping a SELL). */
+  async deleteSalesForActivity(activityId: string, sellDate: ISODate): Promise<void> {
+    const year = yearOf(sellDate);
+    await this.saveSales(
+      year,
+      (await this.getSales(year)).filter((s) => s.activityId !== activityId),
+    );
+  }
+
   async deleteSale(year: number, id: string): Promise<void> {
     await this.saveSales(
       year,

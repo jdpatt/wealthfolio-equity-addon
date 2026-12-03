@@ -294,6 +294,14 @@ describe("equityPosition (owned vs unvested)", () => {
     expect(p.total.value).toBeNull();
     expect(p.prices).toContainEqual({ symbol: "NOPE", price: null });
   });
+  it("owned subtracts shares of mapped sales", () => {
+    const rsuLot = awardA.vests.find((v) => v.status === "confirmed")!;
+    const p = equityPosition([awardA, awardB], [offeringX], ctx(), [
+      { id: "s1", sourceType: "rsu", sourceId: rsuLot.id, sellDate: "2026-12-01", shares: 28, sellPrice: 50, activityId: "x" },
+    ]);
+    expect(p.rsuOwned).toEqual({ shares: 50, value: 2200 });
+    expect(p.owned.shares).toBe(65);
+  });
   it("is all zero for no data", () => {
     expect(equityPosition([], [], ctx()).total).toEqual({ shares: 0, value: 0 });
   });

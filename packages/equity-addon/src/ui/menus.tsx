@@ -10,6 +10,7 @@ export interface MenuAction {
 
 /** Icon-only ⋮ button that opens a keyboard-operable menu (Base UI menu: arrow keys, Enter, Escape). */
 export function ActionsMenu({ label, actions, size = "icon" }: { label: string; actions: readonly MenuAction[]; size?: "icon" | "icon-sm" }): ReactNode {
+  if (actions.length === 0) return null;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger className={buttonVariants({ variant: "ghost", size })} aria-label={label}>

@@ -1,0 +1,257 @@
+/**
+ * The Overview's review list, in the style of Wealthfolio's activity review: a slim amber banner while
+ * anything needs the owner, and one list (collapsed until Review is clicked) with a main action per row.
+ */
+import { useState } from "react";
+import {
+  Alert,
+  AlertAction,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  Icons,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@wealthfolio/ui";
+import { fmtDate, fmtPrice, fmtShares } from "../format";
+import { loggable, type TodoItem } from "../lotsView";
+import { awardLabel } from "../viewModel";
+import { ActionsMenu, type MenuAction } from "./menus";
+import { CardHeading } from "./parts";
+import { describeCandidate, type Sync } from "./sync";
+
+const KIND: Record<TodoItem["kind"], string> = {
+  setup: "Setup",
+  vesting: "Vesting",
+  history: "Before history",
+  delivery: "Not in Wealthfolio",
+  sale: "Sale",
+  skipped: "Skipped",
+};
+
+/** Amber banner while anything needs the owner; never dismissed, gone once the list is empty. */
+export function ReviewBanner({ sync }: { sync: Sync }) {
+  const n = sync.todos.length;
+  if (n === 0) return null;
+  return (
+    <Alert variant="warning" role="status" className="px-3 py-2">
+      <Icons.AlertTriangle />
+      <AlertTitle className="font-normal">
+        {n} {n === 1 ? "item needs" : "items need"} your attention
+      </AlertTitle>
+      <AlertDescription className="text-xs">Vests to record, shares to add to Wealthfolio, sales to map to lots.</AlertDescription>
+      <AlertAction>
+        <Button size="sm" onClick={() => sync.setReviewOpen(!sync.reviewOpen)}>
+          {sync.reviewOpen ? "Hide" : "Review"}
+        </Button>
+      </AlertAction>
+    </Alert>
+  );
+}
+
+export function ReviewPanel({ sync }: { sync: Sync }) {
+  const [showHidden, setShowHidden] = useState(false);
+  if (!sync.reviewOpen) return null;
+  const { todos, account, view } = sync;
+  const canLog = account.state === "ok";
+  const ready = loggable(view.pending);
+  const hidden = view.notTracked;
+
+  return (
+    <Card>
+      <CardContent className="space-y-3 pt-6">
+        <CardHeading
+          kicker="Review"
+          title={todos.length ? `${todos.length} to review` : "Nothing needs your attention"}
+          aside={
+            <div className="flex items-center gap-2">
+              {ready.length > 1 ? (
+                <Button size="sm" disabled={!canLog || sync.busy} onClick={() => sync.log(ready)}>
+                  Log {ready.length} without a match
+                </Button>
+              ) : null}
+              <Button size="sm" variant="outline" onClick={sync.read} disabled={account.state !== "ok" || sync.reading}>
+                <Icons.Refresh className="size-4" aria-hidden="true" />
+                {sync.reading ? "Reading..." : "Check again"}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => sync.setReviewOpen(false)}>
+                Hide
+              </Button>
+            </div>
+          }
+        />
+        <p className="text-muted-foreground text-xs">
+          {account.state === "ok" ? (
+            <>
+              Equity account:{" "}
+              <button type="button" className="underline" onClick={sync.openAccount}>
+                {account.account.name}
+              </button>
+              .{" "}
+              <button type="button" className="underline" onClick={sync.openSettings}>
+                Change in Settings
+              </button>
+            </>
+          ) : null}
+        </p>
+        {todos.length ? (
+          <Table aria-label="Items to review">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Date</TableHead>
+                <TableHead>Type</TableHead>
+                <TableHead>What</TableHead>
+                <TableHead className="text-end">Shares</TableHead>
+                <TableHead className="w-48">
+                  <span className="sr-only">Actions</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {todos.map((t) => (
+                <TodoRow key={t.key} t={t} sync={sync} canLog={canLog} />
+              ))}
+            </TableBody>
+          </Table>
+        ) : null}
+        {hidden.length ? (
+          <div className="space-y-2">
+            <button type="button" className="text-muted-foreground text-xs underline" onClick={() => setShowHidden(!showHidden)}>
+              {showHidden ? "Hide" : "Show"} {hidden.length} hidden {hidden.length === 1 ? "item" : "items"} (not tracked or kept skipped)
+            </button>
+            {showHidden ? (
+              <ul className="space-y-1 text-sm">
+                {hidden.map((it) => (
+                  <li key={it.key} className="flex items-center justify-between gap-3">
+                    <span className="tabular-nums">
+                      {fmtDate(it.date)} · {it.type} {it.source} · {fmtShares(it.shares)} sh · {it.vest?.status === "skipped" || it.purchase?.status === "skipped" ? "kept skipped" : "not tracked"}
+                    </span>
+                    <Button size="sm" variant="outline" disabled={sync.busy} onClick={() => sync.setNotTracked([it.key], false, `The ${fmtDate(it.date)} ${it.type === "RSU" ? "vest" : "purchase"}`)}>
+                      Restore
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+function TodoRow({ t, sync, canLog }: { t: TodoItem; sync: Sync; canLog: boolean }) {
+  const { what, detail, shares, primary, menu } = describe(t, sync, canLog);
+  return (
+    <TableRow className="bg-warning/5">
+      <TableCell className="relative">
+        <span className="bg-warning absolute inset-y-0 start-0 w-[3px]" aria-hidden="true" />
+        {"date" in t ? fmtDate(t.date) : ""}
+        {"symbol" in t ? <div className="text-muted-foreground text-xs">{t.symbol}</div> : null}
+      </TableCell>
+      <TableCell>
+        <Badge variant="secondary">{KIND[t.kind]}</Badge>
+      </TableCell>
+      <TableCell className="text-sm">
+        {what}
+        {detail ? <div className="text-muted-foreground text-xs">{detail}</div> : null}
+      </TableCell>
+      <TableCell className="text-end tabular-nums">{shares == null ? "" : fmtShares(shares)}</TableCell>
+      <TableCell>
+        <div className="flex items-center justify-end gap-1">
+          {primary ? (
+            <Button size="sm" disabled={primary.disabled || sync.busy} onClick={primary.onClick} title={primary.title}>
+              {primary.label}
+            </Button>
+          ) : null}
+          <ActionsMenu label={`More actions for ${KIND[t.kind].toLowerCase()} ${"date" in t ? t.date : ""}`} size="icon-sm" actions={menu} />
+        </div>
+      </TableCell>
+    </TableRow>
+  );
+}
+
+interface Described {
+  what: string;
+  detail?: string;
+  shares?: number;
+  primary?: { label: string; onClick: () => void; disabled?: boolean; title?: string };
+  menu: MenuAction[];
+}
+
+function describe(t: TodoItem, sync: Sync, canLog: boolean): Described {
+  switch (t.kind) {
+    case "setup":
+      return { what: t.text, primary: { label: "Open Settings", onClick: sync.openSettings }, menu: [] };
+    case "vesting":
+      return {
+        what: "Vest date passed: record what you received",
+        detail: `Award ${awardLabel(t.award)} · forecast ${fmtShares(t.vest.shares)} shares`,
+        shares: t.vest.shares,
+        primary: { label: "Record actuals", onClick: () => sync.recordVest(t.award, t.vest) },
+        menu: [
+          { label: "Not yet (ask again in a week)", onClick: () => sync.snoozeVest(t.award, t.vest) },
+          { label: "Skip (handled elsewhere)", onClick: () => sync.skipVest(t.award, t.vest) },
+        ],
+      };
+    case "history":
+      return {
+        what: `${t.before.lots.length} vests and purchases from before the account's history`,
+        detail: `Say which made up the ${fmtShares(t.before.openingShares)} shares the account starts with`,
+        primary: { label: "Enter shares", onClick: () => sync.editBeforeHistory(t.symbol) },
+        menu: [],
+      };
+    case "delivery": {
+      const { group: g, candidates } = t.pending;
+      const kind = g.type === "espp" ? "ESPP purchase" : "RSU vest";
+      const label = `The ${fmtDate(g.date)} ${g.type === "espp" ? "purchase" : "vest"}`;
+      const keys = g.lots.map((l) => l.key);
+      const notTracked: MenuAction = { label: "Don't track in Wealthfolio", onClick: () => sync.setNotTracked(keys, true, label) };
+      if (candidates && candidates.length > 0)
+        return {
+          what: `${kind} at ${fmtPrice(g.unitPrice)}`,
+          detail: `Possible match: ${describeCandidate(candidates[0]!)}${candidates.length > 1 ? ` (+${candidates.length - 1} more)` : ""}`,
+          shares: g.shares,
+          primary: { label: "Link", onClick: () => sync.linkGroup(g, candidates[0]!) },
+          menu: [
+            ...candidates.slice(1).map((c) => ({ label: `Link to ${describeCandidate(c)}`, onClick: () => sync.linkGroup(g, c) })),
+            ...(canLog ? [{ label: "Log anyway (adds a second activity)", onClick: () => sync.log([g]) }] : []),
+            notTracked,
+          ],
+        };
+      return {
+        what: `${kind} at ${fmtPrice(g.unitPrice)}`,
+        detail: candidates == null ? (canLog ? "Checking Wealthfolio..." : "Choose the equity account first") : "No match in Wealthfolio: log it as a transfer in",
+        shares: g.shares,
+        primary: { label: "Log", onClick: () => sync.log([g]), disabled: !canLog || candidates == null },
+        menu: [notTracked],
+      };
+    }
+    case "sale":
+      return {
+        what: `Sale at ${fmtPrice(t.activity.unitPrice)}: pick the vests or purchases it came from`,
+        detail: t.reason,
+        shares: t.activity.quantity,
+        primary: { label: "Pick lots", onClick: () => sync.pickLots(t.activity) },
+        menu: [],
+      };
+    case "skipped": {
+      const it = t.item;
+      const label = `The ${fmtDate(it.date)} ${it.type === "RSU" ? "vest" : "purchase"}`;
+      return {
+        what: `${it.type === "RSU" ? "Vest" : "ESPP purchase"} marked skipped (${it.source})`,
+        detail: "If the shares arrived, mark them received",
+        shares: it.shares,
+        primary: { label: "Mark as received", onClick: () => sync.markReceived(it) },
+        menu: [{ label: "Keep skipped", onClick: () => sync.setNotTracked([it.key], true, label) }],
+      };
+    }
+  }
+}

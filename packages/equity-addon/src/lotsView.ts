@@ -1,0 +1,182 @@
+/** View model for Wealthfolio sync: lots, what is not in Wealthfolio yet, and sales to map. Pure. */
+import {
+  beforeHistory,
+  exactMatches,
+  heldByLot,
+  linkCandidates,
+  linkedActivityIds,
+  lotSummary,
+  lotsFromData,
+  mapSales,
+  pendingGroups,
+  type AccountActivity,
+  type Award,
+  type BeforeHistory,
+  type Link,
+  type DeliveryGroup,
+  type EsppOffering,
+  type EsppPurchase,
+  type ISODate,
+  type LinkCandidate,
+  type Lot,
+  type LotRow,
+  type SaleEvent,
+  type SaleMapping,
+  type VestEvent,
+} from "equity-core";
+
+export interface PendingItem {
+  group: DeliveryGroup;
+  /** null until the account's activities have been read. */
+  candidates: LinkCandidate[] | null;
+}
+
+export interface MappedSale {
+  activityId: string;
+  sellDate: ISODate;
+  sellPrice: number;
+  shares: number;
+  /** e.g. "RSU 2025-06-15 × 40, ESPP 2024-06-30 × 10" */
+  lots: string;
+}
+
+export interface SkippedItem {
+  key: string;
+  date: ISODate;
+  type: "RSU" | "ESPP";
+  symbol: string;
+  /** Award ID or offering date. */
+  source: string;
+  shares: number;
+  award?: Award;
+  vest?: VestEvent;
+  offering?: EsppOffering;
+  purchase?: EsppPurchase;
+}
+
+export interface LotsView {
+  lots: Lot[];
+  rows: LotRow[];
+  /** Row per lot key, for the Awards and ESPP tables. */
+  rowByKey: Map<string, LotRow>;
+  /** Sale records per lot key (mapped sales and sold before tracking). */
+  salesByLot: Map<string, SaleEvent[]>;
+  held: Map<string, number>;
+  pending: PendingItem[];
+  /** Links safe to make without asking (exact, unambiguous matches). Empty until activities are read. */
+  autoLinks: Link[];
+  /** Lots that predate the account's history, per symbol; `settled` once the owner has said which were held. */
+  beforeHistory: (BeforeHistory & { settled: boolean })[];
+  /** Keys of lots acquired before the account's history. */
+  preHistory: Set<string>;
+  /** null until activities are read. */
+  mapping: SaleMapping | null;
+  mapped: MappedSale[];
+  /** Past vests and purchases marked as skipped; "Mark as received" turns them into lots. */
+  skipped: SkippedItem[];
+  /** Past vests and purchases the owner chose not to track in Wealthfolio (shown so they can be restored). */
+  notTracked: SkippedItem[];
+}
+
+export function lotsView(
+  data: { awards: readonly Award[]; offerings: readonly EsppOffering[]; sales: readonly SaleEvent[] },
+  activities: readonly AccountActivity[] | null,
+  priceOf: (symbol: string) => number | null,
+  today: ISODate,
+): LotsView {
+  const lots = lotsFromData(data.awards, data.offerings);
+  const linked = linkedActivityIds(lots);
+  const byKey = new Map(lots.map((l) => [l.key, l]));
+
+  const mappedBy = new Map<string, SaleEvent[]>();
+  for (const s of data.sales) if (s.activityId) mappedBy.set(s.activityId, [...(mappedBy.get(s.activityId) ?? []), s]);
+  const mapped: MappedSale[] = [...mappedBy.entries()].map(([activityId, ss]) => ({
+    activityId,
+    sellDate: ss[0]!.sellDate,
+    sellPrice: ss[0]!.sellPrice,
+    shares: ss.reduce((a, s) => a + s.shares, 0),
+    lots: ss
+      .map((s) => {
+        const l = byKey.get(`${s.sourceType}:${s.sourceId}`);
+        return `${s.sourceType.toUpperCase()} ${l?.acquired ?? s.sourceId} × ${s.shares}`;
+      })
+      .join(", "),
+  }));
+  mapped.sort((a, b) => (a.sellDate < b.sellDate ? 1 : a.sellDate > b.sellDate ? -1 : 0));
+
+  const items: SkippedItem[] = [
+    ...data.awards.flatMap((award) =>
+      award.vests
+        .filter((v) => (v.status === "skipped" || (v.status === "confirmed" && v.notTracked)) && v.vestDate <= today)
+        .map((vest) => ({ key: `rsu:${vest.id}`, date: vest.vestDate, type: "RSU" as const, symbol: award.symbol, source: award.awardNumber?.trim() || award.id, shares: vest.actualShares ?? vest.shares, award, vest })),
+    ),
+    ...data.offerings.flatMap((offering) =>
+      offering.purchases
+        .filter((p) => (p.status === "skipped" || (p.status === "confirmed" && p.notTracked)) && p.purchaseDate <= today)
+        .map((purchase) => ({ key: `espp:${purchase.id}`, date: purchase.purchaseDate, type: "ESPP" as const, symbol: offering.symbol, source: `offering ${offering.offeringDate}`, shares: purchase.shares, offering, purchase })),
+    ),
+  ].sort((a, b) => (a.date < b.date ? -1 : 1));
+  const isNotTracked = (it: SkippedItem) => (it.vest?.notTracked ?? it.purchase?.notTracked) === true;
+  const skipped = items.filter((it) => !isNotTracked(it));
+
+  const early = activities ? beforeHistory(lots, activities) : [];
+  const preHistory = new Set(early.flatMap((b) => b.lots.map((l) => l.key)));
+  const settledKeys = new Set(data.sales.filter((s) => s.beforeTracking).map((s) => `${s.sourceType}:${s.sourceId}`));
+  const pending = pendingGroups(lots.filter((l) => !preHistory.has(l.key))).map((group) => ({ group, candidates: activities ? linkCandidates(group, activities, linked) : null }));
+
+  const rows = lotSummary(lots, data.sales, priceOf, today);
+  const salesByLot = new Map<string, SaleEvent[]>();
+  for (const s of data.sales) {
+    const k = `${s.sourceType}:${s.sourceId}`;
+    salesByLot.set(k, [...(salesByLot.get(k) ?? []), s].sort((a, b) => (a.sellDate < b.sellDate ? -1 : 1)));
+  }
+
+  return {
+    lots,
+    rows,
+    rowByKey: new Map(rows.map((r) => [r.lot.key, r])),
+    salesByLot,
+    held: heldByLot(lots, data.sales),
+    pending,
+    autoLinks: activities ? exactMatches(pending) : [],
+    beforeHistory: early.map((b) => ({ ...b, settled: b.lots.every((l) => settledKeys.has(l.key)) })),
+    preHistory,
+    mapping: activities ? mapSales(lots, data.sales, activities) : null,
+    mapped,
+    skipped,
+    notTracked: items.filter(isNotTracked),
+  };
+}
+
+/** One thing the owner has to do, in the order the review list shows them. */
+export type TodoItem =
+  | { kind: "setup"; key: string; text: string }
+  | { kind: "vesting"; key: string; date: ISODate; symbol: string; award: Award; vest: VestEvent }
+  | { kind: "history"; key: string; date: ISODate; symbol: string; before: BeforeHistory }
+  | { kind: "delivery"; key: string; date: ISODate; symbol: string; pending: PendingItem }
+  | { kind: "sale"; key: string; date: ISODate; symbol: string; activity: AccountActivity; reason: string }
+  | { kind: "skipped"; key: string; date: ISODate; symbol: string; item: SkippedItem };
+
+/**
+ * Everything needing the owner, as one list: account setup, vests to record, lots before the account's
+ * history, deliveries to link or log, sales to map, skipped items to confirm. Pure.
+ */
+export function todoItems(view: LotsView, awaiting: readonly { award: Award; vest: VestEvent }[], accountProblem: string | null): TodoItem[] {
+  const byDate = <T extends { date: ISODate }>(xs: T[]) => xs.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  return [
+    ...(accountProblem ? [{ kind: "setup" as const, key: "setup", text: accountProblem }] : []),
+    ...byDate(awaiting.map(({ award, vest }) => ({ kind: "vesting" as const, key: `vesting:${vest.id}`, date: vest.vestDate, symbol: award.symbol, award, vest }))),
+    ...view.beforeHistory.filter((b) => !b.settled).map((before) => ({ kind: "history" as const, key: `history:${before.symbol}`, date: before.start, symbol: before.symbol, before })),
+    ...byDate([
+      ...view.pending.map((pending) => ({ kind: "delivery" as const, key: `delivery:${pending.group.id}`, date: pending.group.date, symbol: pending.group.symbol, pending })),
+      ...(view.mapping?.needsMapping ?? []).map(({ activity, reason }) => ({ kind: "sale" as const, key: `sale:${activity.id}`, date: activity.date, symbol: activity.symbol, activity, reason })),
+      ...view.skipped.map((item) => ({ kind: "skipped" as const, key: `skipped:${item.key}`, date: item.date, symbol: item.symbol, item })),
+    ]),
+  ];
+}
+
+/** Groups to log with one click: pending, checked, and with no possible match already in Wealthfolio. */
+export const loggable = (pending: readonly PendingItem[]): DeliveryGroup[] =>
+  pending.filter((p) => p.candidates != null && p.candidates.length === 0).map((p) => p.group);
+
+export const holdingLabel: Record<LotRow["holding"], string> = { held: "Held", "partly-sold": "Partly sold", sold: "Sold" };

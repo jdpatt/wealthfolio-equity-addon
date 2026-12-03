@@ -14,6 +14,8 @@ import {
   fmvForDate,
   forecastVest,
   forecastVestEvent,
+  heldByLot,
+  lotsFromData,
   isIsoDate,
   roundMoney,
   roundTo,
@@ -28,6 +30,7 @@ import {
   type EsppPurchase,
   type FmvResult,
   type ISODate,
+  type SaleEvent,
   type Settings,
   type VestEvent,
   type VestStatus,
@@ -308,10 +311,11 @@ const sumLine = (parts: PositionLine[]): PositionLine => ({
 });
 
 /**
- * Owned = confirmed-vest net shares (delivered, after withholding) + confirmed ESPP purchase shares.
+ * Owned = shares still held: confirmed-vest net shares (delivered, after withholding) + confirmed ESPP
+ * purchase shares, minus shares of linked sales.
  * Unvested = forecast vests on or before the leave date (gross shares). Both are valued at the current price.
  */
-export function equityPosition(awards: readonly Award[], offerings: readonly EsppOffering[], ctx: PricingCtx): EquityPosition {
+export function equityPosition(awards: readonly Award[], offerings: readonly EsppOffering[], ctx: PricingCtx, sales: readonly SaleEvent[] = []): EquityPosition {
   type Slot = { espp: number; rsu: number; unvested: number };
   const bySymbol = new Map<string, Slot>();
   const slot = (sym: string): Slot => {
@@ -323,13 +327,10 @@ export function equityPosition(awards: readonly Award[], offerings: readonly Esp
     return x;
   };
   let awaitingCount = 0;
-  for (const a of awards) {
-    for (const v of a.vests) {
-      if (v.status === "confirmed") slot(a.symbol).rsu += vestShares(v) - vestSharesWithheld(v);
-      else if (v.status === "awaiting-confirmation") awaitingCount++;
-    }
-  }
-  for (const o of offerings) for (const p of o.purchases) if (p.status === "confirmed") slot(o.symbol).espp += p.shares;
+  for (const a of awards) for (const v of a.vests) if (v.status === "awaiting-confirmation") awaitingCount++;
+  const lots = lotsFromData(awards, offerings);
+  const held = heldByLot(lots, sales);
+  for (const l of lots) slot(l.symbol)[l.type] += held.get(l.key) ?? 0;
   const uv = unvestedRows(awards, ctx);
   for (const r of uv.rows) slot(r.symbol).unvested += r.shares;
 

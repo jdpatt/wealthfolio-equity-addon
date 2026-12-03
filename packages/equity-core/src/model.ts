@@ -106,6 +106,11 @@ export interface VestEvent {
   activityIds: string[];
   /** "Not yet" snooze: while `snoozedUntil > today` an awaiting vest is not prompted for. */
   snoozedUntil?: ISODate;
+  /**
+   * The owner chose not to track these shares in Wealthfolio (e.g. they went to an account Wealthfolio
+   * does not follow), or to leave a skipped item skipped: never prompted to link, log or mark received.
+   */
+  notTracked?: true;
 }
 
 export interface Award {
@@ -133,6 +138,11 @@ export interface EsppPurchase {
   status: VestStatus;
   /** Wealthfolio activities recording these shares (logged by the addon or linked). */
   activityIds?: string[];
+  /**
+   * The owner chose not to track these shares in Wealthfolio (e.g. they went to an account Wealthfolio
+   * does not follow), or to leave a skipped item skipped: never prompted to link, log or mark received.
+   */
+  notTracked?: true;
 }
 
 export interface EsppOffering {
@@ -155,6 +165,11 @@ export interface SaleEvent {
   shares: number;
   sellPrice: number;
   activityId?: string;
+  /**
+   * Shares that were sold or moved before Wealthfolio tracked the account. No sale price is known, so
+   * they reduce held shares but are left out of realized gain. `sellDate` is the lot's acquisition date.
+   */
+  beforeTracking?: true;
 }
 
 // ---------------------------------------------------------------- tax interface (section 5)

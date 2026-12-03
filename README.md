@@ -29,9 +29,11 @@ Installing a newer zip over the old one keeps your data. Uninstalling deletes it
 
 ## Using it
 
-Tabs: Overview, Awards, ESPP. "Add award" and "Add ESPP" are at the top right. Settings and Data are in the ⋮ menu.
+Tabs: Overview, Awards, ESPP. "Add award" and "Add ESPP" are at the top right. Settings, Data, "Review Wealthfolio items" and a link to your equity account are in the ⋮ menu.
 
-Settings: leave date, withholding election and rounding, manual prices, ESPP defaults, default account (stored only). Data: export, import with preview, repair index.
+When something needs you, the Overview shows an amber banner. Review opens one list: vests to record, received shares not yet in Wealthfolio (link to an existing activity or log a transfer in), sales to map to the vests or purchases they came from, and skipped items. Each row has one main button and a ⋮ menu (snooze, skip, don't track, keep skipped). The Awards tab lists vested shares and the ESPP tab lists purchases, each with shares held, sale dates, gain and whether Wealthfolio has them.
+
+Settings: leave date, withholding election and rounding, manual prices, ESPP defaults, equity account (where your shares arrive; an active account in transactions mode). Data: export, import with preview, repair index.
 
 ## Privacy and permissions
 
@@ -42,9 +44,12 @@ Everything is stored in Wealthfolio's per-addon storage on your machine. The add
 | `accounts.getAll` | List accounts to find holdings of your employer stock, and to pick a default account (stored only). |
 | `portfolio.getHoldings` | Find the holding that matches an award or ESPP symbol, so its quotes can be used as the share price. |
 | `quotes.getHistory` | Read the price history of a held stock for vest-date FMV and the current price. |
+| `activities.search` | Read the equity account's activities to link vests and purchases and to find sales. |
+| `activities.checkImport`, `activities.import` | Log: add a transfer in for shares you received, only when you click Log and confirm. |
+| `activities.update` | Optional: add a lot note (`lot:RSU:2026-03-15=40`) to a sale's comment when you pick its lots. Off by default. |
 | `events.onSyncComplete` | Refresh share prices when Wealthfolio finishes a market data sync. |
 
-All calls are read-only. The addon never creates or changes Wealthfolio activities, accounts or goals. Forecast and unvested equity is never written to Wealthfolio, so your net worth is untouched. Logging real vests to Wealthfolio is planned, not shipped.
+Writes happen only when you click: Log adds a transfer in of shares you actually received (net of tax withholding for RSUs), and the optional lot note changes only that sale's comment. Linking, mapping sales, "don't track" and everything else change only the addon's own storage. Forecast and unvested equity is never written to Wealthfolio, so your net worth does not include it.
 
 ## How the numbers are made
 

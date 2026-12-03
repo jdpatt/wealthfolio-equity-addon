@@ -3,6 +3,7 @@ import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogH
 import { isIsoDate, type RoundingRule, type Settings } from "equity-core";
 import { describeError, parseNumber } from "../viewModel";
 import { normSymbol } from "../prices";
+import { writableAccounts } from "../activities";
 import type { AccountOption, Runtime } from "../runtime";
 import { DataPanel } from "./DataPanel";
 import { ErrorList, Field, Notice, SelectField, SwitchField, submitOnEnter } from "./parts";
@@ -83,12 +84,14 @@ function SettingsBody({ settings: s, actions, runtime, onClose }: { settings: Se
     }
   };
 
+  const usable = accounts ? writableAccounts(accounts) : [];
+  const stored = accounts?.find((a) => a.id === s.defaultAccountId);
+  const storedUnusable = s.defaultAccountId != null && accounts != null && !usable.some((a) => a.id === s.defaultAccountId);
   const accountOptions = [
     { value: NO_ACCOUNT, label: "None" },
-    ...(accounts ?? (s.defaultAccountId ? [{ id: s.defaultAccountId, name: s.defaultAccountId, currency: "" }] : [])).map((a) => ({
-      value: a.id,
-      label: a.currency ? `${a.name} (${a.currency})` : a.name,
-    })),
+    ...usable.map((a) => ({ value: a.id, label: `${a.name} (${a.currency})` })),
+    // Keep an unusable stored choice visible so saving doesn't silently drop it.
+    ...(storedUnusable || (!accounts && s.defaultAccountId) ? [{ value: s.defaultAccountId!, label: stored ? `${stored.name} (not usable)` : s.defaultAccountId! }] : []),
   ];
 
   return (
@@ -96,7 +99,7 @@ function SettingsBody({ settings: s, actions, runtime, onClose }: { settings: Se
       className="space-y-4" onKeyDown={submitOnEnter(() => void save())}>
       <DialogHeader>
         <DialogTitle>Settings</DialogTitle>
-        <DialogDescription>Assumptions for estimates, and your data. Nothing here changes Wealthfolio.</DialogDescription>
+        <DialogDescription>Assumptions for estimates, your equity account, and your data. Nothing here changes Wealthfolio.</DialogDescription>
       </DialogHeader>
 
       <Tabs value={tab} onValueChange={(v) => setTab(String(v))}>
@@ -168,10 +171,21 @@ function SettingsBody({ settings: s, actions, runtime, onClose }: { settings: Se
 
           <section className="space-y-3" aria-labelledby="set-account">
             <h3 id="set-account" className="text-sm font-semibold">
-              Default account
+              Equity account
             </h3>
             {accountErr ? <Notice kind="warning">Could not read accounts: {accountErr}</Notice> : null}
-            <SelectField label="Default account (stored only; nothing is written to it)" value={accountId} options={accountOptions} onChange={setAccountId} />
+            {storedUnusable ? (
+              <Notice kind="warning">
+                {stored ? `${stored.name} is ${stored.trackingMode === "TRANSACTIONS" ? "archived or inactive" : "not in transactions mode"}` : "The saved account no longer exists"}, so nothing can be logged to it. Pick another account.
+              </Notice>
+            ) : null}
+            <SelectField
+              label="Account your vested and ESPP shares arrive in"
+              value={accountId}
+              options={accountOptions}
+              onChange={setAccountId}
+              hint="Only active accounts in transactions mode are listed. Shares are written there only when you click Log in the review list on the Overview tab."
+            />
           </section>
         </TabsContent>
 

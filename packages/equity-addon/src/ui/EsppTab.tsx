@@ -3,13 +3,14 @@ import { Badge, Card, CardContent, Icons, Table, TableBody, TableCell, TableHead
 import type { EsppOffering } from "equity-core";
 import { fmtCurrency, fmtDate, fmtPrice, fmtShares } from "../format";
 import { esppRows } from "../viewModel";
-import { ActionsMenu } from "./menus";
+import { ActionsMenu, type MenuAction } from "./menus";
+import { gainClass, lotGain, LotStatus } from "./sync";
 import { CardHeading } from "./parts";
 import type { Openers, TabProps } from "./types";
 
-const COLUMNS = 12;
+const COLUMNS = 13;
 
-export function EsppTab({ data, pricing, open }: TabProps) {
+export function EsppTab({ data, pricing, open, sync }: TabProps) {
   const { rows, excludedCount } = useMemo(() => esppRows(data.offerings, pricing), [data.offerings, pricing]);
   // Offerings with nothing to list (no purchases yet, or all skipped/after leave date) still get a row,
   // so a freshly saved offering never vanishes and stays editable.
@@ -37,7 +38,8 @@ export function EsppTab({ data, pricing, open }: TabProps) {
         ) : null}
         <p className="text-muted-foreground text-xs">
           Prices are per share. Subscription price is the price on the offering date; purchase FMV is the price on the purchase date; purchase price is what you
-          paid after the discount (with lookback, off the lower of the two). Amount paid is purchase price × shares.
+          paid after the discount (with lookback, off the lower of the two). Amount paid is purchase price × shares. Current value is for the shares still held; gain adds
+          mapped sales.
         </p>
         <Table aria-label="ESPP purchases">
           <TableHeader>
@@ -45,6 +47,7 @@ export function EsppTab({ data, pricing, open }: TabProps) {
               <TableHead>Purchase date</TableHead>
               <TableHead>Offering date</TableHead>
               <TableHead className="text-end">Shares</TableHead>
+              <TableHead className="text-end">Held</TableHead>
               <TableHead className="text-end">Subscription price</TableHead>
               <TableHead className="text-end">Purchase FMV</TableHead>
               <TableHead className="text-end">Purchase price</TableHead>
@@ -59,7 +62,12 @@ export function EsppTab({ data, pricing, open }: TabProps) {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.map((r) => (
+            {rows.map((r) => {
+              const lot = sync.view.rowByKey.get(`espp:${r.purchase.id}`);
+              const g = lot ? lotGain(lot) : null;
+              const value = lot ? (lot.held > 0 ? lot.heldValue : null) : r.currentValue;
+              const gain = g ? g.gain : r.gain;
+              return (
               <TableRow key={r.key}>
                 <TableCell>
                   {fmtDate(r.purchase.purchaseDate)}
@@ -72,6 +80,7 @@ export function EsppTab({ data, pricing, open }: TabProps) {
                 </TableCell>
                 <TableCell>{fmtDate(r.offering.offeringDate)}</TableCell>
                 <TableCell className="text-end tabular-nums">{fmtShares(r.purchase.shares)}</TableCell>
+                <TableCell className="text-end tabular-nums">{lot ? fmtShares(lot.held) : "–"}</TableCell>
                 <TableCell className="text-end tabular-nums">{fmtPrice(r.offering.offeringFmv)}</TableCell>
                 <TableCell className="text-end tabular-nums">{fmtPrice(r.purchase.purchaseFmv)}</TableCell>
                 <TableCell className="text-end tabular-nums">
@@ -79,17 +88,24 @@ export function EsppTab({ data, pricing, open }: TabProps) {
                   <div className="text-muted-foreground text-xs">{discountNote(r.offering)}</div>
                 </TableCell>
                 <TableCell className="text-end tabular-nums">{fmtCurrency(r.purchase.totalPaid)}</TableCell>
-                <TableCell className="text-end tabular-nums">{fmtCurrency(r.currentValue)}</TableCell>
-                <TableCell className={`text-end tabular-nums ${r.gain == null ? "" : r.gain >= 0 ? "text-success" : "text-destructive"}`}>{fmtCurrency(r.gain)}</TableCell>
+                <TableCell className="text-end tabular-nums">{lot && lot.held === 0 ? "–" : fmtCurrency(value)}</TableCell>
+                <TableCell className={`text-end tabular-nums ${gainClass(gain)}`}>
+                  {fmtCurrency(gain)}
+                  {g?.realized != null && lot!.held > 0 ? <div className="text-muted-foreground text-xs">realized {fmtCurrency(g.realized)}</div> : null}
+                </TableCell>
                 <TableCell>{fmtDate(r.qualifyingDate)}</TableCell>
                 <TableCell>
-                  <Badge variant={r.status.qualified ? "success-subtle" : "warning-subtle"}>{r.status.label}</Badge>
+                  <div className="flex flex-col items-start gap-1">
+                    {!lot || lot.held > 0 ? <Badge variant={r.status.qualified ? "success-subtle" : "warning-subtle"}>{r.status.label}</Badge> : null}
+                    {lot ? <LotStatus row={lot} sync={sync} /> : null}
+                  </div>
                 </TableCell>
                 <TableCell>
-                  <OfferingActions offering={r.offering} open={open} />
+                  <OfferingActions offering={r.offering} open={open} extra={lot ? sync.lotActions(lot.lot) : []} />
                 </TableCell>
               </TableRow>
-            ))}
+              );
+            })}
             {bare.map((o) => (
               <TableRow key={o.id}>
                 <TableCell>
@@ -98,8 +114,9 @@ export function EsppTab({ data, pricing, open }: TabProps) {
                 </TableCell>
                 <TableCell>{fmtDate(o.offeringDate)}</TableCell>
                 <TableCell />
+                <TableCell />
                 <TableCell className="text-end tabular-nums">{fmtPrice(o.offeringFmv)}</TableCell>
-                <TableCell colSpan={COLUMNS - 5} className="text-muted-foreground text-sm">
+                <TableCell colSpan={COLUMNS - 6} className="text-muted-foreground text-sm">
                   {o.purchases.length === 0 ? "Edit the offering to add its purchases." : "All purchases are skipped or after the leave date."}
                 </TableCell>
                 <TableCell>
@@ -118,12 +135,13 @@ function discountNote(o: EsppOffering): string {
   return `${o.discountPct}% off ${o.lookback ? "lower price" : "subscription"}`;
 }
 
-function OfferingActions({ offering, open }: { offering: EsppOffering; open: Openers }) {
+function OfferingActions({ offering, open, extra = [] }: { offering: EsppOffering; open: Openers; extra?: MenuAction[] }) {
   return (
     <ActionsMenu
       label={`Actions for ${offering.symbol} offering of ${offering.offeringDate}`}
       size="icon-sm"
       actions={[
+        ...extra,
         { label: "Edit offering", icon: Icons.Pencil, onClick: () => open.editOffering(offering) },
         { label: "Delete offering", icon: Icons.Trash, destructive: true, onClick: () => open.deleteOffering(offering) },
       ]}

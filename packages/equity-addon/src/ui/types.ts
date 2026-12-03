@@ -1,12 +1,16 @@
-import type { Award, EsppOffering, ISODate, Settings } from "equity-core";
+import type { ActivityPlanRow, Link, Award, EsppOffering, ISODate, SaleEvent, Settings } from "equity-core";
+import type { HostAccount, LogResult } from "../activities";
 import type { PriceMap } from "../prices";
 import type { Runtime } from "../runtime";
 import type { PricingCtx } from "../viewModel";
+import type { Sync } from "./sync";
 
 export interface Data {
   awards: Award[];
   offerings: EsppOffering[];
   settings: Settings;
+  /** Sales linked to lots (each from a Wealthfolio SELL). */
+  sales: SaleEvent[];
 }
 
 /** Mutations. Each rejects with the underlying error; callers show it with describeError(). */
@@ -18,6 +22,17 @@ export interface Actions {
   saveSettings(s: Settings): Promise<void>;
   /** Replaces one vest inside an award (confirm, snooze, skip). */
   replaceVest(awardId: string, vestId: string, next: Award["vests"][number]): Promise<void>;
+  /**
+   * Addon-only lot bookkeeping in one save: add or remove links to Wealthfolio activities and upsert
+   * sale records. Changes nothing in Wealthfolio.
+   */
+  applyLotChanges(c: { link?: readonly Link[]; unlink?: readonly Link[]; sales?: readonly SaleEvent[] }): Promise<void>;
+  /** Writes the plan to Wealthfolio (owner click, after a confirmation) and links what was written. */
+  logToWealthfolio(account: HostAccount, plan: readonly ActivityPlanRow[]): Promise<LogResult[]>;
+  /** Marks the vests/purchases behind lot keys as not tracked in Wealthfolio (or tracked again). Addon-only. */
+  setNotTracked(keys: readonly string[], on: boolean): Promise<void>;
+  removeSale(sale: SaleEvent): Promise<void>;
+  unmapSale(activityId: string, sellDate: ISODate): Promise<void>;
   /** Re-reads everything from storage (after import or repair). */
   reload(): Promise<void>;
   refreshPrices(): Promise<void>;
@@ -39,4 +54,6 @@ export interface TabProps {
   actions: Actions;
   runtime: Runtime;
   open: Openers;
+  /** Wealthfolio links, logging and sale mapping. */
+  sync: Sync;
 }

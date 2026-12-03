@@ -1,67 +1,41 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Cell, Pie, PieChart, ResponsiveContainer } from "recharts";
-import { confirmVest, skipVest, type Award, type VestEvent } from "equity-core";
-import { Badge, Button, Card, CardContent, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@wealthfolio/ui";
+import { Badge, Card, CardContent, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@wealthfolio/ui";
 import { fmtCurrency, fmtDate, fmtPrice, fmtShares } from "../format";
 import {
-  describeError,
   equityPosition,
-  needsInput,
   nextVest,
-  parseNumber,
-  snoozeVest,
   snoozedCount,
-  vestRow,
-  SNOOZE_DAYS,
   type EquityPosition,
-  type PricingCtx,
   unvestedRows,
   upcomingEvents,
   type UpcomingEvent,
   type UpcomingKind,
 } from "../viewModel";
 import { FutureVesting } from "./AwardsTab";
-import { CardHeading, ErrorList, Field, Notice, submitOnEnter } from "./parts";
-import type { Actions, TabProps } from "./types";
+import { CardHeading, Notice } from "./parts";
+import { ReviewBanner, ReviewPanel } from "./ReviewPanel";
+import type { TabProps } from "./types";
 
 const OWNED_COLOR = "var(--chart-1)";
 const UNVESTED_COLOR = "var(--chart-2)";
 
-export function OverviewTab({ data, pricing, today, actions }: TabProps) {
-  const awaiting = needsInput(data.awards, today);
+export function OverviewTab({ data, pricing, today, sync }: TabProps) {
   const snoozed = snoozedCount(data.awards, today);
-  const position = equityPosition(data.awards, data.offerings, pricing);
+  const position = equityPosition(data.awards, data.offerings, pricing, data.sales);
   const next = nextVest(data.awards, pricing);
-  const [status, setStatus] = useState<string | null>(null);
   const empty = data.awards.length === 0 && data.offerings.length === 0;
   const unvested = useMemo(() => unvestedRows(data.awards, pricing), [data.awards, pricing]);
   const upcoming = useMemo(() => upcomingEvents(data.awards, data.offerings, pricing), [data.awards, data.offerings, pricing]);
 
   return (
     <div className="space-y-4">
-      {status ? <Notice kind="error">{status}</Notice> : null}
-      {awaiting.length > 0 ? (
-        <section aria-labelledby="needs-input-heading" className="space-y-3">
-          <div className="flex items-baseline justify-between gap-3">
-            <h2 id="needs-input-heading" className="text-base font-semibold">
-              Needs your input ({awaiting.length})
-            </h2>
-            {snoozed ? <span className="text-muted-foreground text-xs">{snoozed} more snoozed</span> : null}
-          </div>
-          <p className="text-muted-foreground text-sm">
-            These vest dates have passed. Record what actually happened, snooze for {SNOOZE_DAYS} days, or skip a vest you handle elsewhere. Logging the vest
-            to Wealthfolio as an activity comes in a later version; for now this only updates the addon&apos;s own records.
-          </p>
-          <div className="grid gap-3 lg:grid-cols-2">
-            {awaiting.map(({ award, vest }) => (
-              <AwaitingCard key={`${award.id}:${vest.id}`} award={award} vest={vest} pricing={pricing} actions={actions} today={today} onError={setStatus} />
-            ))}
-          </div>
-        </section>
-      ) : snoozed ? (
-        <Notice>
+      <ReviewBanner sync={sync} />
+      <ReviewPanel sync={sync} />
+      {snoozed ? (
+        <p className="text-muted-foreground text-xs">
           {snoozed} snoozed vest{snoozed === 1 ? "" : "s"} will come back later.
-        </Notice>
+        </p>
       ) : null}
 
       {empty ? (
@@ -221,119 +195,6 @@ function NextVestCard({ next }: { next: ReturnType<typeof nextVest> }) {
         )}
       </CardContent>
     </Card>
-  );
-}
-
-function AwaitingCard(p: {
-  award: Award;
-  vest: VestEvent;
-  pricing: PricingCtx;
-  actions: Actions;
-  today: string;
-  onError: (msg: string | null) => void;
-}) {
-  const { award, vest } = p;
-  const row = vestRow(award, vest, p.pricing);
-  const [open, setOpen] = useState(false);
-  const [shares, setShares] = useState(String(vest.shares));
-  const [fmv, setFmv] = useState(row.fmv == null ? "" : String(row.fmv));
-  const [withheld, setWithheld] = useState(String(row.withheld));
-  const [errors, setErrors] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
-
-  const run = async (fn: () => Promise<void>) => {
-    setBusy(true);
-    p.onError(null);
-    try {
-      await fn();
-    } catch (e) {
-      p.onError(describeError(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const record = () => {
-    const s = parseNumber(shares);
-    const f = parseNumber(fmv);
-    const w = parseNumber(withheld);
-    const errs: string[] = [];
-    if (s == null || s < 0) errs.push("Actual shares must be zero or more.");
-    if (f == null || f < 0) errs.push("FMV must be zero or more.");
-    if (w == null || w < 0) errs.push("Withheld shares must be zero or more.");
-    if (s != null && w != null && w > s) errs.push("Withheld shares cannot exceed actual shares.");
-    setErrors(errs);
-    if (errs.length) return;
-    void run(async () => {
-      const confirmed = confirmVest(vest, { shares: s!, fmv: f!, sharesWithheld: w! });
-      delete confirmed.snoozedUntil;
-      await p.actions.replaceVest(award.id, vest.id, confirmed);
-    });
-  };
-
-  return (
-    <Card role="group" aria-label={`Vest on ${vest.vestDate} for ${award.symbol}`}>
-      <CardContent className="space-y-3 pt-6">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="font-semibold">
-              {award.symbol} vest on {fmtDate(vest.vestDate)}
-            </div>
-            <div className="text-muted-foreground text-xs">
-              Award ID {award.awardNumber?.trim() || award.id} · granted {fmtDate(award.grantDate)}
-            </div>
-          </div>
-          <Badge variant="warning-subtle">Needs input</Badge>
-        </div>
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-4">
-          <Stat label="Forecast shares" value={fmtShares(vest.shares)} />
-          <Stat label="Est. net shares" value={fmtShares(row.netShares)} />
-          <Stat label="FMV (close on or before vest date)" value={fmtPrice(row.fmv)} />
-          <Stat label="Est. withheld shares" value={fmtShares(row.withheld)} />
-        </dl>
-        {row.fmv == null ? <Notice kind="warning">No price is available for this date. Enter the FMV yourself.</Notice> : null}
-        {open ? (
-          <div role="form"
-            className="space-y-3" onKeyDown={submitOnEnter(() => record())}>
-            <div className="grid gap-3 sm:grid-cols-3">
-              <Field label="Actual shares" type="number" value={shares} onChange={setShares} />
-              <Field label="FMV per share" type="number" value={fmv} onChange={setFmv} />
-              <Field label="Shares withheld" type="number" value={withheld} onChange={setWithheld} />
-            </div>
-            <ErrorList errors={errors} />
-            <div className="flex gap-2">
-              <Button type="button" onClick={() => { record(); }} disabled={busy}>
-                Save actuals
-              </Button>
-              <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={busy}>
-                Cancel
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <div className="flex flex-wrap gap-2">
-            <Button onClick={() => setOpen(true)} disabled={busy}>
-              Record actuals
-            </Button>
-            <Button variant="outline" onClick={() => void run(() => p.actions.replaceVest(award.id, vest.id, snoozeVest(vest, p.today)))} disabled={busy} title={`Hide this prompt for ${SNOOZE_DAYS} days`}>
-              Not yet
-            </Button>
-            <Button variant="ghost" onClick={() => void run(() => p.actions.replaceVest(award.id, vest.id, skipVest(vest)))} disabled={busy} title="Mark as handled elsewhere (no record kept)">
-              Skip
-            </Button>
-          </div>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <dt className="text-muted-foreground text-xs">{label}</dt>
-      <dd className="font-semibold tabular-nums">{value}</dd>
-    </div>
   );
 }
 

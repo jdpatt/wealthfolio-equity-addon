@@ -1,6 +1,6 @@
 {
   "name": "equity-core",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "Framework-free domain model, calculations and storage layer for an RSU + ESPP equity-compensation addon.",

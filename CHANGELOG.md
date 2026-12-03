@@ -2,6 +2,17 @@
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.1] - 2026-12-02
+
+### Added
+- Public docs (README, docs/DEVELOPMENT.md, docs/MODEL.md), MIT license and this changelog.
+
+### Changed
+- Addon description updated: it was out of date (said "v1" and mentioned ESPP planning, which was removed).
+
+### Removed
+- Future price assumption (flat, growth, haircut). It only reached past-dated vests, so it had no visible effect; future shares are valued at today's price.
+
 ## [0.2.0] - 2026-12-02
 
 ### Added
@@ -13,7 +24,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - Tax and ESPP rate settings removed. They belong to a future tax addon. Old settings and exports drop them on load.
-- Future price assumption (flat, growth, haircut) removed. It only reached past-dated vests, so it had no visible effect; future shares are valued at today's price.
 
 ### Removed
 - What-if tab.

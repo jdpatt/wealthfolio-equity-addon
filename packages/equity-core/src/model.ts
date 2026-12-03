@@ -121,6 +121,8 @@ export interface StockSplit {
   undone?: true;
   /** The records were already in post-split shares: only Wealthfolio activities are scaled. */
   recordOnly?: true;
+  /** The Wealthfolio SPLIT activity it came from; absent when recorded in the addon. */
+  activityId?: string;
 }
 
 // ---------------------------------------------------------------- RSU

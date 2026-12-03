@@ -17,7 +17,7 @@ const FILTERS: { value: Filter; label: string }[] = [
   { value: "sold", label: "Sold" },
   { value: "moved", label: "Moved out" },
 ];
-const IN_FILTER: Record<ActivityKind, Filter> = { vest: "in", purchase: "in", sale: "sold", cover: "sold", moved: "moved", before: "moved" };
+const IN_FILTER: Record<ActivityKind, Filter | null> = { vest: "in", purchase: "in", sale: "sold", cover: "sold", moved: "moved", before: "moved", split: null };
 
 const KIND: Record<ActivityKind, { label: string; variant: "outline" | "secondary" | "success-subtle" }> = {
   vest: { label: "RSU vest", variant: "success-subtle" },
@@ -26,12 +26,13 @@ const KIND: Record<ActivityKind, { label: string; variant: "outline" | "secondar
   cover: { label: "Sold to cover", variant: "secondary" },
   moved: { label: "Moved out", variant: "outline" },
   before: { label: "Before history", variant: "outline" },
+  split: { label: "Stock split", variant: "outline" },
 };
 
 const ALL = "*";
 
 export function ActivityTab({ data, sync }: TabProps) {
-  const rows = useMemo(() => activityRows(sync.view, data, sync.activities), [sync.view, data, sync.activities]);
+  const rows = useMemo(() => activityRows(sync.view, data, sync.activities, data.settings.splits), [sync.view, data, sync.activities]);
   const [filter, setFilter] = useState<Filter>("all");
   const symbols = useMemo(() => [...new Set(rows.map((r) => r.symbol))].sort(), [rows]);
   const [symbol, setSymbol] = useState<string>(ALL);
@@ -86,8 +87,7 @@ export function ActivityTab({ data, sync }: TabProps) {
                     {r.note ? <div className="text-muted-foreground text-xs">{r.note}</div> : null}
                   </TableCell>
                   <TableCell className="text-end tabular-nums">
-                    {r.kind === "vest" || r.kind === "purchase" ? "" : "-"}
-                    {fmtShares(r.shares)}
+                    {r.kind === "split" ? "" : `${r.kind === "vest" || r.kind === "purchase" ? "" : "-"}${fmtShares(r.shares)}`}
                   </TableCell>
                   <TableCell className="text-end tabular-nums">{r.price == null ? "" : fmtPrice(r.price)}</TableCell>
                   <TableCell className={`text-end tabular-nums ${gainClass(r.gain)}`}>{r.gain == null ? "" : fmtCurrency(r.gain)}</TableCell>
@@ -118,6 +118,8 @@ function WealthfolioCell({ r }: { r: ActivityRow }) {
       );
     case "opening":
       return <span className="text-muted-foreground">Part of the opening position</span>;
+    case "split":
+      return <span className="text-muted-foreground">Recorded here</span>;
     case "before-history":
       return <span className="text-muted-foreground">Before the account's history</span>;
     case "not-tracked":

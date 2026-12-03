@@ -90,8 +90,10 @@ export interface LotsView {
   partial: PartialItem[];
   /** Expected ESPP purchases whose date has passed (and not after the leave date). */
   duePurchases: DuePurchase[];
-  /** Splits recorded in Wealthfolio for a tracked symbol that the addon has not applied. */
+  /** Splits recorded in Wealthfolio for a tracked symbol that the addon has not applied (with `activityId`). */
   newSplits: StockSplit[];
+  /** Splits that came from Wealthfolio whose SPLIT activity was deleted or changed there. Empty until read. */
+  removedSplits: StockSplit[];
 }
 
 export interface PartialItem {
@@ -236,7 +238,7 @@ export function lotsView(
     staleSales,
     partial,
     duePurchases,
-    newSplits: newSplits(lots, activities, opts.splits ?? []),
+    ...splitChanges(lots, activities, opts.splits ?? []),
   };
 }
 
@@ -343,7 +345,7 @@ export function splitDecision(
   holdings: ReadonlyMap<string, number>,
 ): "apply" | "accounted" | "unknown" {
   const wf = holdings.get(split.symbol);
-  if (wf == null || view.newSplits.filter((s) => s.symbol === split.symbol).length > 1) return "unknown";
+  if (wf == null || view.newSplits.filter((s) => s.symbol === split.symbol).length > 1 || view.removedSplits.some((s) => s.symbol === split.symbol)) return "unknown";
   const keys = view.rows.filter((r) => r.lot.symbol === split.symbol && !r.lot.notTracked && (r.inWealthfolio || view.preHistory.has(r.lot.key))).map((r) => r.lot.key);
   if (keys.length === 0) return "unknown";
   const sum = (held: ReadonlyMap<string, number>) => keys.reduce((a, k) => a + (held.get(k) ?? 0), 0);
@@ -360,7 +362,7 @@ export function splitDecision(
 
 // ------------------------------------------------------------------ activity timeline
 
-export type ActivityKind = "vest" | "purchase" | "sale" | "cover" | "moved" | "before";
+export type ActivityKind = "vest" | "purchase" | "sale" | "cover" | "moved" | "before" | "split";
 
 /** Where an activity row stands in Wealthfolio. */
 export type WealthfolioRef =
@@ -369,6 +371,7 @@ export type WealthfolioRef =
   | { state: "not-tracked" }
   | { state: "by-hand" }
   | { state: "before-history" }
+  | { state: "split"; recordOnly: boolean }
   | { state: "none" }
   | { state: "unknown" };
 
@@ -392,7 +395,12 @@ export interface ActivityRow {
  * Every vest and purchase received and every sale or move out of them, newest first, from the addon's
  * own records. Pure; `activities` (null until read) only adds which Wealthfolio activity each one is.
  */
-export function activityRows(view: LotsView, data: { awards: readonly Award[]; offerings: readonly EsppOffering[] }, activities: readonly AccountActivity[] | null): ActivityRow[] {
+export function activityRows(
+  view: LotsView,
+  data: { awards: readonly Award[]; offerings: readonly EsppOffering[] },
+  activities: readonly AccountActivity[] | null,
+  splits: readonly StockSplit[] = [],
+): ActivityRow[] {
   const byId = new Map((activities ?? []).map((a) => [a.id, a]));
   const awardName = new Map(data.awards.map((a) => [a.id, `Award ${a.awardNumber?.trim() || a.id}`]));
   const offeringName = new Map(data.offerings.map((o) => [o.id, `Offering ${o.offeringDate}`]));
@@ -442,25 +450,44 @@ export function activityRows(view: LotsView, data: { awards: readonly Award[]; o
       });
     }
   }
+  for (const sp of splits) {
+    if (sp.undone) continue;
+    rows.push({
+      key: `split:${sp.symbol}:${sp.date}:${sp.activityId ?? sp.ratio}`,
+      date: sp.date,
+      kind: "split",
+      symbol: sp.symbol,
+      source: splitLabel(sp.ratio),
+      shares: 0,
+      price: null,
+      gain: null,
+      wealthfolio: sp.activityId ? (activities ? ref([sp.activityId]) : { state: "unknown" }) : { state: "split", recordOnly: sp.recordOnly === true },
+      ...(sp.recordOnly ? { note: "Records were already in post-split shares" } : sp.future ? { note: "Unvested vests and expected purchases restated too" } : {}),
+    });
+  }
   // Newest first; on one day, what left before what arrived (reads top-down as reverse time).
   const order = (k: ActivityKind) => (k === "vest" || k === "purchase" ? 1 : 0);
   return rows.sort((a, b) => (a.date !== b.date ? (a.date < b.date ? 1 : -1) : order(a.kind) - order(b.kind) || (a.key < b.key ? -1 : 1)));
 }
 
-/** SPLIT activities of tracked symbols with a usable ratio, not yet among the applied splits. */
-function newSplits(lots: readonly Lot[], activities: readonly AccountActivity[] | null, applied: readonly StockSplit[]): StockSplit[] {
-  if (!activities) return [];
+/**
+ * Splits to apply and to take back, from the account's SPLIT activities. A Wealthfolio split is known by
+ * its activity id; one recorded in the addon matches an activity of the same symbol, date and ratio. A
+ * split that came from Wealthfolio is taken back when its activity is gone or its ratio changed (a
+ * changed one then comes back as new).
+ */
+function splitChanges(lots: readonly Lot[], activities: readonly AccountActivity[] | null, known: readonly StockSplit[]): { newSplits: StockSplit[]; removedSplits: StockSplit[] } {
+  if (!activities) return { newSplits: [], removedSplits: [] };
   const symbols = new Set(lots.map((l) => l.symbol));
-  const seen = new Set(applied.map((s) => `${s.symbol}|${s.date}`));
-  const out: StockSplit[] = [];
-  for (const a of activities) {
-    if (a.type !== "SPLIT" || !symbols.has(a.symbol) || !(a.ratio && a.ratio > 0 && a.ratio !== 1)) continue;
-    const k = `${a.symbol}|${a.date}`;
-    if (seen.has(k)) continue;
-    seen.add(k);
-    out.push({ symbol: a.symbol, date: a.date, ratio: a.ratio });
-  }
-  return out.sort((a, b) => (a.date < b.date ? -1 : 1));
+  const found = activities.filter((a) => a.type === "SPLIT" && symbols.has(a.symbol) && a.ratio && a.ratio > 0 && a.ratio !== 1);
+  const byId = new Map(found.map((a) => [a.id, a]));
+  const removedSplits = known.filter((s) => s.activityId && byId.get(s.activityId)?.ratio !== s.ratio);
+  const kept = known.filter((s) => !removedSplits.includes(s));
+  const newSplits = found
+    .filter((a) => !kept.some((s) => (s.activityId ? s.activityId === a.id : s.symbol === a.symbol && s.date === a.date && s.ratio === a.ratio)))
+    .map((a) => ({ symbol: a.symbol, date: a.date, ratio: a.ratio!, activityId: a.id }))
+    .sort((a, b) => (a.date < b.date ? -1 : 1));
+  return { newSplits, removedSplits };
 }
 
 /** "2-for-1", or "1-for-4" for a reverse split. */

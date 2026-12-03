@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { coverSales, type AccountActivity, type Award, type EsppOffering, type SaleEvent, type VestEvent } from "equity-core";
-import { activityRows, heldMismatches, loggable, lotsView, todoItems } from "../src/lotsView";
+import { activityRows, heldMismatches, loggable, splitDecision, lotsView, todoItems } from "../src/lotsView";
 
 // SYNTHETIC data (fictional issuer "ACME").
 const vest = (id: string, vestDate: string, status: VestEvent["status"], extra: Partial<VestEvent> = {}): VestEvent => ({
@@ -212,5 +212,28 @@ describe("stock splits in the view", () => {
     expect(applied.newSplits).toEqual([]);
     // An undone split is not offered (or auto-applied) again.
     expect(lotsView({ awards: AWARDS, offerings: [], sales: [] }, acts, () => 100, "2026-01-01", { splits: [{ symbol: "ACME", date: "2025-08-01", ratio: 2, undone: true }] }).newSplits).toEqual([]);
+  });
+});
+
+describe("splitDecision", () => {
+  const SPLIT = { symbol: "ACME", date: "2025-08-01", ratio: 2 };
+  const linked: Award[] = [{ ...AWARDS[0]!, vests: [vest("a1", "2025-03-15", "confirmed", { activityIds: ["w-1"] })] }];
+  const acts: AccountActivity[] = [act("w-1", "TRANSFER_IN", "2025-03-15", 70), { id: "sp", type: "SPLIT", symbol: "ACME", date: "2025-08-01", quantity: 0, unitPrice: 0, ratio: 2 }];
+  it("applies when only the restated records match Wealthfolio's split holding", () => {
+    const data = { awards: linked, offerings: [], sales: [] };
+    const v = lotsView(data, acts, () => 100, "2026-01-01");
+    expect(splitDecision(data, v, SPLIT, new Map([["ACME", 140]]))).toBe("apply");
+  });
+  it("only notes it when the records already match (entered in post-split shares)", () => {
+    const post: Award[] = [{ ...linked[0]!, vests: [vest("a1", "2025-03-15", "confirmed", { activityIds: ["w-1"], actualShares: 200, actualSharesWithheld: 60, actualFmv: 25 })] }];
+    const data = { awards: post, offerings: [], sales: [] };
+    const v = lotsView(data, acts, () => 100, "2026-01-01");
+    expect(splitDecision(data, v, SPLIT, new Map([["ACME", 140]]))).toBe("accounted");
+  });
+  it("leaves it to the owner when neither matches or the holding is unknown", () => {
+    const data = { awards: linked, offerings: [], sales: [] };
+    const v = lotsView(data, acts, () => 100, "2026-01-01");
+    expect(splitDecision(data, v, SPLIT, new Map([["ACME", 100]]))).toBe("unknown");
+    expect(splitDecision(data, v, SPLIT, new Map())).toBe("unknown");
   });
 });

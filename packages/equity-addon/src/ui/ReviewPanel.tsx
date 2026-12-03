@@ -286,10 +286,10 @@ function describe(t: TodoItem, sync: Sync, canLog: boolean): Described {
     }
     case "split":
       return {
-        what: `${splitLabel(t.split.ratio)} split in Wealthfolio, not applied here yet`,
-        detail: "It is applied automatically; if that failed, apply it here. Until then share counts don't compare.",
+        what: `${splitLabel(t.split.ratio)} split in Wealthfolio: are your records here pre-split or post-split?`,
+        detail: "Wealthfolio's holding didn't settle it. Apply restates records before the split; if you entered them in post-split shares already, only note it.",
         primary: { label: "Apply split", onClick: () => sync.openSplit(t.split) },
-        menu: [],
+        menu: [{ label: "Records are already in post-split shares", onClick: () => sync.noteSplit(t.split) }],
       };
     case "reconcile":
       return {

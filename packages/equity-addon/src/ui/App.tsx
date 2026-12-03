@@ -157,16 +157,23 @@ export function App({ runtime }: { runtime: Runtime }) {
       },
       async applySplit(split) {
         const settings = await runtime.repo.getSettings();
-        const applied = settings.splits ?? [];
-        if (applied.some((s) => s.symbol === split.symbol && s.date === split.date)) throw new Error(`A ${split.symbol} split on ${split.date} is already applied`);
-        await rescale(split);
-        await runtime.repo.saveSettings({ ...settings, splits: [...applied, split].sort((a, b) => (a.date < b.date ? -1 : 1)) });
+        const same = (s: StockSplit) => s.symbol === split.symbol && s.date === split.date;
+        const all = settings.splits ?? [];
+        if (all.some((s) => same(s) && !s.undone)) throw new Error(`A ${split.symbol} split on ${split.date} is already applied`);
+        const { undone: _u, ...active } = split;
+        await rescale(active);
+        await runtime.repo.saveSettings({ ...settings, splits: [...all.filter((s) => !same(s)), active].sort((a, b) => (a.date < b.date ? -1 : 1)) });
         await afterWrite(false);
       },
       async undoSplit(split) {
         const settings = await runtime.repo.getSettings();
+        if (split.undone) return;
         await rescale({ ...split, ratio: 1 / split.ratio });
-        await runtime.repo.saveSettings({ ...settings, splits: (settings.splits ?? []).filter((s) => !(s.symbol === split.symbol && s.date === split.date)) });
+        // Kept as undone, so a split Wealthfolio still has is not applied again automatically.
+        await runtime.repo.saveSettings({
+          ...settings,
+          splits: (settings.splits ?? []).map((s) => (s.symbol === split.symbol && s.date === split.date ? { ...s, undone: true as const } : s)),
+        });
         await afterWrite(false);
       },
       async setNotTracked(keys, on) {
@@ -350,7 +357,12 @@ export function App({ runtime }: { runtime: Runtime }) {
       </PageContent>
 
       {/* Settings stays reachable when storage is unreadable, so a backup can be imported. */}
-      <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} settings={data?.settings ?? DEFAULT_SETTINGS} actions={actions} runtime={runtime} />
+      <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} settings={data?.settings ?? DEFAULT_SETTINGS} actions={actions} runtime={runtime}
+        onApplySplit={(split) => {
+          setSettingsOpen(false);
+          sync.openSplit(split);
+        }}
+      />
       {data && pricing ? (
         <>
           <AwardDialog open={awardDlg.open} award={awardDlg.award} pricing={pricing} onClose={() => setAwardDlg((d) => ({ ...d, open: false }))} onSave={actions.saveAward} />

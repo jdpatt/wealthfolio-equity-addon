@@ -48,6 +48,7 @@ describe("stock splits", () => {
   it("splitFactor multiplies the ratios of later splits of the symbol", () => {
     const splits: StockSplit[] = [SPLIT, { symbol: "ACME", date: "2026-01-01", ratio: 3 }, { symbol: "OTHER", date: "2026-01-01", ratio: 10 }];
     expect([splitFactor(splits, "ACME", "2025-01-01"), splitFactor(splits, "ACME", "2025-08-01"), splitFactor(splits, "ACME", "2026-06-01")]).toEqual([6, 3, 1]);
+    expect(splitFactor([{ ...SPLIT, undone: true }], "ACME", "2025-01-01")).toBe(1);
   });
 
   it("applySplit restates what is before the date and unvested after it, keeps value, and undoes", () => {

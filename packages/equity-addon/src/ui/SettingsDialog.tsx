@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Tabs, TabsContent, TabsList, TabsTrigger } from "@wealthfolio/ui";
-import { isIsoDate, type RoundingRule, type Settings } from "equity-core";
+import { isIsoDate, type RoundingRule, type Settings, type StockSplit } from "equity-core";
 import { describeError, parseNumber } from "../viewModel";
 import { normSymbol } from "../prices";
 import { writableAccounts } from "../activities";
@@ -18,7 +18,7 @@ interface ManualRow {
 
 const NO_ACCOUNT = "__none";
 
-export function SettingsDialog(p: { open: boolean; onClose: () => void; settings: Settings; actions: Actions; runtime: Runtime }) {
+export function SettingsDialog(p: { open: boolean; onClose: () => void; settings: Settings; actions: Actions; runtime: Runtime; onApplySplit: (split: StockSplit) => void }) {
   return (
     <Dialog open={p.open} onOpenChange={(o) => !o && p.onClose()}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">{p.open ? <SettingsBody {...p} /> : null}</DialogContent>
@@ -26,7 +26,7 @@ export function SettingsDialog(p: { open: boolean; onClose: () => void; settings
   );
 }
 
-function SettingsBody({ settings: s, actions, runtime, onClose }: { settings: Settings; actions: Actions; runtime: Runtime; onClose: () => void }) {
+function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit }: { settings: Settings; actions: Actions; runtime: Runtime; onClose: () => void; onApplySplit: (split: StockSplit) => void }) {
   const [tab, setTab] = useState("general");
   const [leave, setLeave] = useState(s.leaveDate ?? "");
   const [election, setElection] = useState(String(s.withholdElectionPct));
@@ -185,15 +185,20 @@ function SettingsBody({ settings: s, actions, runtime, onClose }: { settings: Se
           {(s.splits ?? []).length ? (
             <section className="space-y-2" aria-labelledby="set-splits">
               <h3 id="set-splits" className="text-sm font-semibold">
-                Stock splits applied
+                Stock splits
               </h3>
               <ul className="space-y-1 text-sm">
                 {s.splits.map((sp) => (
                   <li key={`${sp.symbol}|${sp.date}`} className="flex items-center justify-between gap-3">
                     <span className="tabular-nums">
                       {sp.symbol} {splitLabel(sp.ratio)} on {fmtDate(sp.date)}
-                      {sp.future ? " (unvested restated too)" : ""}
+                      {sp.undone ? " (undone)" : sp.future ? " (unvested restated too)" : ""}
                     </span>
+                    {sp.undone ? (
+                      <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => onApplySplit(sp)}>
+                        Apply again...
+                      </Button>
+                    ) : (
                     <Button
                       type="button"
                       size="sm"
@@ -209,10 +214,14 @@ function SettingsBody({ settings: s, actions, runtime, onClose }: { settings: Se
                     >
                       Undo
                     </Button>
+                    )}
                   </li>
                 ))}
               </ul>
-              <p className="text-muted-foreground text-xs">Undo restates the records back. Record a new split from the ⋮ menu.</p>
+              <p className="text-muted-foreground text-xs">
+                Splits found in Wealthfolio are applied automatically. Undo restates the records back and stops that; Apply again lets you choose whether unvested vests are
+                restated. Record a split Wealthfolio doesn't have from the ⋮ menu.
+              </p>
             </section>
           ) : null}
 

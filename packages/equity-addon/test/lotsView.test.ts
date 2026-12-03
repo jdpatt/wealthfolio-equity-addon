@@ -210,5 +210,7 @@ describe("stock splits in the view", () => {
     expect(todos.some((t) => t.kind === "reconcile")).toBe(false);
     const applied = lotsView({ awards: AWARDS, offerings: [], sales: [] }, acts, () => 100, "2026-01-01", { splits: [{ symbol: "ACME", date: "2025-08-01", ratio: 2 }] });
     expect(applied.newSplits).toEqual([]);
+    // An undone split is not offered (or auto-applied) again.
+    expect(lotsView({ awards: AWARDS, offerings: [], sales: [] }, acts, () => 100, "2026-01-01", { splits: [{ symbol: "ACME", date: "2025-08-01", ratio: 2, undone: true }] }).newSplits).toEqual([]);
   });
 });

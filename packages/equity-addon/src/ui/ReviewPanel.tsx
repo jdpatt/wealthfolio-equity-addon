@@ -286,8 +286,8 @@ function describe(t: TodoItem, sync: Sync, canLog: boolean): Described {
     }
     case "split":
       return {
-        what: `${splitLabel(t.split.ratio)} split in Wealthfolio: restate this addon's records`,
-        detail: "Until it is applied, share counts here and in Wealthfolio don't compare.",
+        what: `${splitLabel(t.split.ratio)} split in Wealthfolio, not applied here yet`,
+        detail: "It is applied automatically; if that failed, apply it here. Until then share counts don't compare.",
         primary: { label: "Apply split", onClick: () => sync.openSplit(t.split) },
         menu: [],
       };

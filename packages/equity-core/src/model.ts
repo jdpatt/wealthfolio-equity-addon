@@ -77,7 +77,7 @@ export interface Settings {
    * some ("sell-to-cover"). Applied when a vest is recorded; each vest keeps the method it was recorded with.
    */
   rsuTaxMethod: "withhold" | "sell-to-cover";
-  /** Stock splits applied to the addon's records, oldest first. */
+  /** Stock splits applied to the addon's records (or undone), oldest first. */
   splits: StockSplit[];
   roundingRule: RoundingRule;
   manualPrices: Record<string, number>; // by symbol
@@ -117,6 +117,8 @@ export interface StockSplit {
   ratio: number;
   /** Unvested vests and expected purchases on or after the date were scaled too. */
   future?: boolean;
+  /** Undone by the owner: not applied, and not applied again automatically. */
+  undone?: true;
 }
 
 // ---------------------------------------------------------------- RSU

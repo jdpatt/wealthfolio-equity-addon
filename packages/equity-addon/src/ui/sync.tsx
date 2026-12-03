@@ -39,6 +39,7 @@ import {
   settleBeforeHistory,
   skipVest,
   suggestAllocation,
+  WASH_SALE_DAYS,
   type AccountActivity,
   type ActivityPlanRow,
   type Allocation,
@@ -52,6 +53,7 @@ import {
   type LotRow,
   type SaleEvent,
   type StockSplit,
+  type WashSaleFlag,
   type VestEvent,
 } from "equity-core";
 import { listActivities, toAccountActivity, writableAccounts, writeLotNote, type HostAccount, type HostActivity } from "../activities";
@@ -752,6 +754,9 @@ export function LotStatus({ row, sync }: { row: LotRow; sync: Sync }) {
       {soldOn.length ? <span className="text-muted-foreground text-xs">sold {soldOn.join(", ")}</span> : null}
       {movedOn.length ? <span className="text-muted-foreground text-xs">moved out {movedOn.join(", ")}</span> : null}
       {row.soldBeforeTracking ? <span className="text-muted-foreground text-xs">{fmtShares(row.soldBeforeTracking)} before tracking</span> : null}
+      {sales.filter((s) => sync.view.washSales.has(s.id)).map((s) => (
+        <WashSaleNote key={s.id} flag={sync.view.washSales.get(s.id)!} />
+      ))}
       {row.lot.notTracked ? <Badge variant="outline">Not tracked</Badge> : null}
       {row.oversold > 0 ? (
         <span className="text-destructive inline-flex items-center gap-1 text-xs">
@@ -766,6 +771,17 @@ export function LotStatus({ row, sync }: { row: LotRow; sync: Sync }) {
         </span>
       ) : null}
     </div>
+  );
+}
+
+/** "Possible wash sale" under a sale at a loss with a vest or purchase within 30 days. A flag only. */
+export function WashSaleNote({ flag }: { flag: WashSaleFlag }) {
+  const what = `${flag.expected ? "expected " : ""}${flag.by} on ${fmtDate(flag.acquired)}`;
+  return (
+    <span className="text-warning inline-flex items-center gap-1 text-xs" title={`Sold at a loss within ${WASH_SALE_DAYS} days of a ${what}. The addon does not adjust the loss or basis.`}>
+      <Icons.AlertTriangle className="size-3.5" aria-hidden="true" />
+      Possible wash sale ({what})
+    </span>
   );
 }
 

@@ -824,3 +824,51 @@ export function handSale(lot: Lot, r: { date: ISODate; shares: number; price: nu
     ...(r.note?.trim() ? { note: r.note.trim() } : {}),
   };
 }
+
+/** A sale at a loss with shares of the same symbol acquired within 30 days before or after it. */
+export interface WashSaleFlag {
+  saleId: string;
+  /** The vest or purchase that makes it one; the nearest to the sale. */
+  acquired: ISODate;
+  by: "vest" | "purchase";
+  /** The vest or purchase is still expected (not yet received). */
+  expected: boolean;
+}
+
+export const WASH_SALE_DAYS = 30;
+
+/**
+ * Possible wash sales, by sale id. A flag only: the loss is not disallowed and no basis is adjusted.
+ * A sale counts when its price is below the lot's cost; any other vest or purchase of the symbol (received
+ * or expected, not skipped, not after the leave date) within 30 days of the sale date makes it one.
+ * Moves and sales before tracking have no price, so they are never flagged. Pure.
+ */
+export function washSales(
+  lots: readonly Lot[],
+  sales: readonly SaleEvent[],
+  data: { awards: readonly Award[]; offerings: readonly EsppOffering[] },
+  leaveDate?: ISODate | null,
+): Map<string, WashSaleFlag> {
+  const buys: { symbol: string; key: string; date: ISODate; by: "vest" | "purchase"; expected: boolean }[] = [];
+  for (const a of data.awards)
+    for (const v of a.vests)
+      if (v.status !== "skipped") buys.push({ symbol: a.symbol, key: lotKey("rsu", v.id), date: v.vestDate, by: "vest", expected: v.status !== "confirmed" });
+  for (const o of data.offerings)
+    for (const p of o.purchases)
+      if (p.status !== "skipped") buys.push({ symbol: o.symbol, key: lotKey("espp", p.id), date: p.purchaseDate, by: "purchase", expected: p.status !== "confirmed" });
+  const byKey = new Map(lots.map((l) => [l.key, l]));
+  const out = new Map<string, WashSaleFlag>();
+  for (const s of sales) {
+    if (s.kind === "moved" || s.beforeTracking) continue;
+    const lot = byKey.get(saleLotKey(s));
+    if (!lot || !((s.sellPrice - lot.cost) * s.shares < -0.005)) continue;
+    let best: (typeof buys)[number] | null = null;
+    for (const b of buys) {
+      if (b.symbol !== lot.symbol || b.key === lot.key || (leaveDate && b.date > leaveDate)) continue;
+      const d = Math.abs(daysBetween(s.sellDate, b.date));
+      if (d <= WASH_SALE_DAYS && (!best || d < Math.abs(daysBetween(s.sellDate, best.date)))) best = b;
+    }
+    if (best) out.set(s.id, { saleId: s.id, acquired: best.date, by: best.by, expected: best.expected });
+  }
+  return out;
+}

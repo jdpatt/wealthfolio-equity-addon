@@ -17,12 +17,13 @@ const FILTERS: { value: Filter; label: string }[] = [
   { value: "sold", label: "Sold" },
   { value: "moved", label: "Moved out" },
 ];
-const IN_FILTER: Record<ActivityKind, Filter> = { vest: "in", purchase: "in", sale: "sold", moved: "moved", before: "moved" };
+const IN_FILTER: Record<ActivityKind, Filter> = { vest: "in", purchase: "in", sale: "sold", cover: "sold", moved: "moved", before: "moved" };
 
 const KIND: Record<ActivityKind, { label: string; variant: "outline" | "secondary" | "success-subtle" }> = {
   vest: { label: "RSU vest", variant: "success-subtle" },
   purchase: { label: "ESPP purchase", variant: "success-subtle" },
   sale: { label: "Sale", variant: "secondary" },
+  cover: { label: "Sold to cover", variant: "secondary" },
   moved: { label: "Moved out", variant: "outline" },
   before: { label: "Before history", variant: "outline" },
 };

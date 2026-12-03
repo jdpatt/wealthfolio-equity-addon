@@ -29,6 +29,8 @@ export interface Lot {
   notTracked: boolean;
   /** ESPP only: the inputs of the income split. */
   espp?: EsppLot;
+  /** RSU sell to cover only: the withheld shares sold for the tax, and the price. */
+  cover?: { shares: number; price: number };
 }
 
 export const lotKey = (type: LotType, sourceId: string): string => `${type}:${sourceId}`;
@@ -41,7 +43,8 @@ export function lotsFromData(awards: readonly Award[], offerings: readonly EsppO
   for (const a of awards) {
     for (const v of a.vests) {
       if (v.status !== "confirmed") continue;
-      const shares = (v.actualShares ?? v.shares) - (v.actualSharesWithheld ?? v.estSharesWithheld);
+      // Sell to cover delivers every share; the sale for the tax comes out as a derived sale (coverSales).
+      const shares = (v.actualShares ?? v.shares) - (v.sellToCover ? 0 : (v.actualSharesWithheld ?? v.estSharesWithheld));
       if (!(shares > 0)) continue;
       lots.push({
         key: lotKey("rsu", v.id),
@@ -54,6 +57,9 @@ export function lotsFromData(awards: readonly Award[], offerings: readonly EsppO
         cost: v.actualFmv ?? v.estFmv,
         activityIds: v.activityIds,
         notTracked: v.notTracked === true,
+        ...(v.sellToCover && (v.actualSharesWithheld ?? v.estSharesWithheld) > 0
+          ? { cover: { shares: v.actualSharesWithheld ?? v.estSharesWithheld, price: v.sellToCover.price ?? v.actualFmv ?? v.estFmv } }
+          : {}),
       });
     }
   }
@@ -188,20 +194,45 @@ export interface ActivityPlanRow {
   amount?: number;
   lotKeys: string[];
   comment: string;
+  /** A sell-to-cover SELL: the vest id it records (linked to the vest, not mapped as a sale). */
+  coverOf?: string;
 }
 
 export function activityPlan(groups: readonly DeliveryGroup[]): ActivityPlanRow[] {
-  return groups.map((g) => ({
-    sourceRecordId: g.id,
-    activityType: "TRANSFER_IN",
-    symbol: g.symbol,
-    date: g.date,
-    quantity: g.shares,
-    unitPrice: g.unitPrice,
-    isExternal: true,
-    lotKeys: g.lots.map((l) => l.key),
-    comment: g.type === "espp" ? `ESPP purchase ${g.date}` : `RSU vest ${g.date}`,
-  }));
+  return groups.flatMap((g): ActivityPlanRow[] => [
+    {
+      sourceRecordId: g.id,
+      activityType: "TRANSFER_IN",
+      symbol: g.symbol,
+      date: g.date,
+      quantity: g.shares,
+      unitPrice: g.unitPrice,
+      isExternal: true,
+      lotKeys: g.lots.map((l) => l.key),
+      comment: g.type === "espp" ? `ESPP purchase ${g.date}` : `RSU vest ${g.date}`,
+    },
+    // Sell to cover: the shares sold for the tax, right after the delivery.
+    ...g.lots.flatMap((l): ActivityPlanRow[] =>
+      l.cover
+        ? [
+            {
+              sourceRecordId: `cover-${shortHash(l.key)}`,
+              activityType: "SELL",
+              symbol: l.symbol,
+              date: l.acquired,
+              quantity: l.cover.shares,
+              unitPrice: l.cover.price,
+              isExternal: false,
+              fee: 0,
+              amount: roundMoney(l.cover.shares * l.cover.price),
+              lotKeys: [l.key],
+              comment: `Sell to cover ${l.acquired} ${allocationNote([{ lotKey: l.key, shares: l.cover.shares }], [l])}`,
+              coverOf: l.sourceId,
+            },
+          ]
+        : [],
+    ),
+  ]);
 }
 
 /**
@@ -577,6 +608,8 @@ export function allocationNote(allocations: readonly Allocation[], lots: readonl
 export interface SaleMapping {
   /** New sale records for SELLs whose note mapped cleanly. */
   linked: SaleEvent[];
+  /** SELLs that recorded a sell-to-cover sale: link them to the vest (no new sale record). */
+  covers: CoverLink[];
   /** SELLs the owner has to map by hand, with the reason. */
   needsMapping: { activity: AccountActivity; reason: string }[];
 }
@@ -586,14 +619,32 @@ export interface SaleMapping {
  * what the earlier ones left. Existing records (any with an `activityId`) are kept and count against held.
  * A transfer out is recorded as moved: it leaves held without a sale price.
  */
-export function mapSales(lots: readonly Lot[], existing: readonly SaleEvent[], activities: readonly AccountActivity[]): SaleMapping {
+export function mapSales(lots: readonly Lot[], existing: readonly SaleEvent[], activities: readonly AccountActivity[], coverWindowDays = 3): SaleMapping {
   const symbols = new Set(lots.map((l) => l.symbol));
   const done = new Set(existing.map((s) => s.activityId).filter((x): x is string => !!x));
   const held = heldByLot(lots, existing);
   const linked: SaleEvent[] = [];
+  const covers: CoverLink[] = [];
   const needsMapping: SaleMapping["needsMapping"] = [];
   const sells = activities.filter((a) => (a.type === "SELL" || a.type === "TRANSFER_OUT") && symbols.has(a.symbol) && !done.has(a.id)).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1));
+  // A sell-to-cover sale already counts against held; its SELL is linked to the vest, not mapped again.
+  // Match: a SELL of exactly the withheld shares within the window of the vest date, one to one.
+  const bySymbol = new Map(lots.map((l) => [l.key, l.symbol]));
+  const openCovers = existing.filter((s) => s.cover && !s.activityId);
+  const coverOf = (a: AccountActivity) => {
+    if (a.type !== "SELL") return [];
+    return openCovers.filter((c) => bySymbol.get(`rsu:${c.sourceId}`) === a.symbol && Math.abs(c.shares - a.quantity) < EPS && Math.abs(daysBetween(c.sellDate, a.date)) <= coverWindowDays);
+  };
+  const usedCover = new Set<string>();
+  const coverCount = new Map<string, number>();
+  for (const a of sells) for (const c of coverOf(a)) coverCount.set(c.id, (coverCount.get(c.id) ?? 0) + 1);
   for (const a of sells) {
+    const cs = coverOf(a);
+    if (cs.length === 1 && coverCount.get(cs[0]!.id) === 1 && !usedCover.has(cs[0]!.id)) {
+      usedCover.add(cs[0]!.id);
+      covers.push({ vestId: cs[0]!.sourceId, activityId: a.id });
+      continue;
+    }
     const r = allocateFromNote(a, lots, held);
     if (!r.ok) {
       needsMapping.push({ activity: a, reason: r.reason });
@@ -602,7 +653,54 @@ export function mapSales(lots: readonly Lot[], existing: readonly SaleEvent[], a
     for (const al of r.allocations) held.set(al.lotKey, (held.get(al.lotKey) ?? 0) - al.shares);
     linked.push(...applyAllocation(a, r.allocations));
   }
-  return { linked, needsMapping };
+  return { linked, covers, needsMapping };
+}
+
+// ------------------------------------------------------------- sell to cover
+
+export interface CoverLink {
+  vestId: string;
+  activityId: string;
+}
+
+/**
+ * The sales of sell-to-cover vests: per confirmed vest with `sellToCover` and withheld shares, the
+ * withheld shares sold on the vest date at the cover price (default FMV). Derived, never stored; join
+ * them to the stored sales wherever held or gains are computed.
+ */
+export function coverSales(awards: readonly Award[]): SaleEvent[] {
+  const out: SaleEvent[] = [];
+  for (const a of awards)
+    for (const v of a.vests) {
+      if (v.status !== "confirmed" || !v.sellToCover) continue;
+      const shares = v.actualSharesWithheld ?? v.estSharesWithheld;
+      if (!(shares > 0)) continue;
+      out.push({
+        id: `s-c-${v.id}`,
+        sourceType: "rsu",
+        sourceId: v.id,
+        sellDate: v.vestDate,
+        shares,
+        sellPrice: v.sellToCover.price ?? v.actualFmv ?? v.estFmv,
+        ...(v.sellToCover.activityId ? { activityId: v.sellToCover.activityId } : {}),
+        cover: true,
+      });
+    }
+  return out;
+}
+
+/** Sets (or with `activityId` null, clears) the Wealthfolio SELL of sell-to-cover vests. */
+export function setCoverActivity(awards: readonly Award[], links: readonly { vestId: string; activityId: string | null }[]): Award[] {
+  const by = new Map(links.map((l) => [l.vestId, l.activityId]));
+  return awards.map((a) => ({
+    ...a,
+    vests: a.vests.map((v) => {
+      if (!by.has(v.id) || !v.sellToCover) return v;
+      const { activityId: _old, ...rest } = v.sellToCover;
+      const id = by.get(v.id);
+      return { ...v, sellToCover: id ? { ...rest, activityId: id } : rest };
+    }),
+  }));
 }
 
 // ------------------------------------------------------------- lot summary

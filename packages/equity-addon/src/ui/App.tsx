@@ -23,7 +23,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "@wealthfolio/ui";
-import { applyAllocation, attachActivity, detachActivity, setNotTracked, yearOf, DEFAULT_SETTINGS, type Award, type EsppOffering, type Settings } from "equity-core";
+import { applyAllocation, attachActivity, coverSales, detachActivity, setCoverActivity, setNotTracked, yearOf, DEFAULT_SETTINGS, type Award, type EsppOffering, type Settings } from "equity-core";
 import { logDeliveries } from "../activities";
 import { collectSymbols, type Runtime } from "../runtime";
 import type { PriceMap } from "../prices";
@@ -71,7 +71,8 @@ export function App({ runtime }: { runtime: Runtime }) {
   const load = useCallback(async (): Promise<Data | null> => {
     try {
       const [awards, offerings, settings, sales] = await Promise.all([runtime.repo.listAwards(), runtime.repo.listOfferings(), runtime.repo.getSettings(), runtime.repo.listSales()]);
-      const d: Data = { awards, offerings, settings, sales };
+      // Sell-to-cover sales are derived from their vests and joined to the stored sales here.
+      const d: Data = { awards, offerings, settings, sales: [...sales, ...coverSales(awards)] };
       publish(d);
       setError(null);
       return d;
@@ -120,15 +121,19 @@ export function App({ runtime }: { runtime: Runtime }) {
     const attach = (links: readonly { lotKeys: readonly string[]; activityId: string }[], op = attachActivity) =>
       update((r) => links.reduce((acc, l) => op(acc.awards, acc.offerings, l.lotKeys, l.activityId), r));
     return {
-      async applyLotChanges({ link = [], unlink = [], sales = [] }) {
+      async applyLotChanges({ link = [], unlink = [], sales = [], covers = [] }) {
         if (link.length) await attach(link);
+        if (covers.length) await update((r) => ({ ...r, awards: setCoverActivity(r.awards, covers) }));
         if (unlink.length) await attach(unlink, detachActivity);
         if (sales.length) await runtime.repo.upsertSales(sales);
         await afterWrite(false);
       },
       async logToWealthfolio(account, plan) {
         const results = await logDeliveries(runtime.activities, account, plan, runtime.addonId);
-        await attach(results.filter((r) => r.activityId).map((r) => ({ lotKeys: r.lotKeys, activityId: r.activityId! })));
+        // Deliveries link to their lots; a sell-to-cover SELL links to its vest's cover sale.
+        await attach(results.filter((r, i) => r.activityId && !plan[i]!.coverOf).map((r) => ({ lotKeys: r.lotKeys, activityId: r.activityId! })));
+        const covers = results.flatMap((r, i) => (r.activityId && plan[i]!.coverOf ? [{ vestId: plan[i]!.coverOf!, activityId: r.activityId }] : []));
+        if (covers.length) await update((r) => ({ ...r, awards: setCoverActivity(r.awards, covers) }));
         await afterWrite(false);
         return results;
       },
@@ -151,6 +156,11 @@ export function App({ runtime }: { runtime: Runtime }) {
       },
       async unmapSale(activityId, sellDate) {
         await runtime.repo.deleteSalesForActivity(activityId, sellDate);
+        // A sell-to-cover sale stays (it is part of the vest); only its link to the SELL goes.
+        await update((r) => ({
+          ...r,
+          awards: setCoverActivity(r.awards, r.awards.flatMap((a) => a.vests.filter((v) => v.sellToCover?.activityId === activityId).map((v) => ({ vestId: v.id, activityId: null })))),
+        }));
         await afterWrite(false);
       },
       async saveAward(a: Award) {

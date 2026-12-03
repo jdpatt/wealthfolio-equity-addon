@@ -223,7 +223,7 @@ export function lotsView(
     autoLinks: activities ? exactMatches(pending) : [],
     beforeHistory: early.map((b) => ({ ...b, settled: b.lots.every((l) => settledKeys.has(l.key)) })),
     preHistory,
-    mapping: activities ? mapSales(lots, data.sales, activities) : null,
+    mapping: activities ? mapSales(lots, data.sales, activities, windows.rsu) : null,
     mapped,
     skipped,
     notTracked: items.filter(isNotTracked),
@@ -322,7 +322,7 @@ export function heldMismatches(view: LotsView, holdings: ReadonlyMap<string, num
 
 // ------------------------------------------------------------------ activity timeline
 
-export type ActivityKind = "vest" | "purchase" | "sale" | "moved" | "before";
+export type ActivityKind = "vest" | "purchase" | "sale" | "cover" | "moved" | "before";
 
 /** Where an activity row stands in Wealthfolio. */
 export type WealthfolioRef =
@@ -389,7 +389,7 @@ export function activityRows(view: LotsView, data: { awards: readonly Award[]; o
     for (const s of view.salesByLot.get(l.key) ?? []) {
       if (s.shares <= 0) continue;
       const moved = s.kind === "moved";
-      const kind: ActivityKind = s.beforeTracking ? "before" : moved ? "moved" : "sale";
+      const kind: ActivityKind = s.beforeTracking ? "before" : moved ? "moved" : s.cover ? "cover" : "sale";
       rows.push({
         key: `out:${s.id}`,
         date: s.sellDate,
@@ -397,9 +397,9 @@ export function activityRows(view: LotsView, data: { awards: readonly Award[]; o
         symbol: l.symbol,
         source: lotName(l),
         shares: s.shares,
-        price: kind === "sale" ? s.sellPrice : null,
-        gain: kind === "sale" ? Math.round((s.sellPrice - l.cost) * s.shares * 100) / 100 : null,
-        wealthfolio: s.activityId ? ref([s.activityId]) : s.beforeTracking ? { state: "before-history" } : { state: "by-hand" },
+        price: kind === "sale" || kind === "cover" ? s.sellPrice : null,
+        gain: kind === "sale" || kind === "cover" ? Math.round((s.sellPrice - l.cost) * s.shares * 100) / 100 : null,
+        wealthfolio: s.activityId ? ref([s.activityId]) : s.beforeTracking ? { state: "before-history" } : s.cover ? (activities ? { state: "none" } : { state: "unknown" }) : { state: "by-hand" },
         ...(s.note ? { note: s.note } : {}),
       });
     }

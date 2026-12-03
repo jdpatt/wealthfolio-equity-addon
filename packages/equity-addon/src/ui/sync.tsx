@@ -230,15 +230,17 @@ export function useSync(p: {
   useEffect(() => {
     const links = view.autoLinks;
     const sales = view.mapping?.linked ?? [];
-    const key = JSON.stringify([links, sales.map((x) => x.id)]);
-    if ((links.length === 0 && sales.length === 0) || autoDone.current === key) return;
+    const covers = view.mapping?.covers ?? [];
+    const key = JSON.stringify([links, sales.map((x) => x.id), covers]);
+    if ((links.length === 0 && sales.length === 0 && covers.length === 0) || autoDone.current === key) return;
     autoDone.current = key;
     const nSales = new Set(sales.map((x) => x.activityId)).size;
     void run(async () => {
-      await actions.applyLotChanges({ link: links, sales });
+      await actions.applyLotChanges({ link: links, sales, covers });
       const parts = [
         links.length ? `linked ${links.length} ${links.length === 1 ? "delivery" : "deliveries"} to matching Wealthfolio activities` : "",
         nSales ? `mapped ${nSales} ${nSales === 1 ? "sale" : "sales"} from lot notes` : "",
+        covers.length ? `matched ${covers.length} sell-to-cover ${covers.length === 1 ? "sale" : "sales"}` : "",
       ].filter(Boolean);
       return `Automatically ${parts.join(" and ")}. Use the row's menu on the Awards or ESPP tab to unlink if one is wrong.`;
     });
@@ -271,7 +273,7 @@ export function useSync(p: {
     for (const s of view.salesByLot.get(lot.key) ?? []) {
       if (s.beforeTracking) continue;
       if (s.activityId) sold.set(s.activityId, { date: s.sellDate, moved: s.kind === "moved" });
-      else byHand.push(s);
+      else if (!s.cover) byHand.push(s);
     }
     const held = view.held.get(lot.key) ?? 0;
     const name = `${fmtDate(lot.acquired)} ${lotName(lot)}`;
@@ -279,6 +281,11 @@ export function useSync(p: {
     const inAccount = lot.activityIds.length > 0 || view.preHistory.has(lot.key);
     return [
       ...(okAccount && inAccount && held > 0 ? [{ label: "Sell...", icon: Icons.ArrowUpRight, onClick: () => setSellLot(lot) }] : []),
+      ...(() => {
+        const award = lot.type === "rsu" ? data.awards.find((a) => a.id === lot.parentId) : undefined;
+        const vest = award?.vests.find((v) => v.id === lot.sourceId);
+        return award && vest ? [{ label: "Edit recorded vest (shares, FMV, sell to cover)...", onClick: () => setRecord({ award, vest }) }] : [];
+      })(),
       ...(activities ? [{ label: "Link to a Wealthfolio activity...", icon: Icons.Link, onClick: () => setLinkTarget(targetOfLot(lot)) }] : []),
       ...lot.activityIds.map((id) => {
         const a = byId.get(id);
@@ -338,6 +345,10 @@ export function useSync(p: {
               {confirmLog.map((g) => (
                 <li key={g.id} className="tabular-nums">
                   {fmtDate(g.date)}: {fmtShares(g.shares)} {g.symbol} at {fmtPrice(g.unitPrice)} ({g.type === "espp" ? "ESPP purchase" : "RSU vest"})
+                  {g.lots
+                    .filter((l) => l.cover)
+                    .map((l) => `, then a sale of ${fmtShares(l.cover!.shares)} at ${fmtPrice(l.cover!.price)} to cover tax`)
+                    .join("")}
                 </li>
               ))}
             </ul>
@@ -639,7 +650,7 @@ export const describeCandidate = (c: LinkCandidate) =>
 /** Held / sold badge, the sale dates, and a warning when the shares are not in Wealthfolio. */
 export function LotStatus({ row, sync }: { row: LotRow; sync: Sync }) {
   const sales = sync.view.salesByLot.get(row.lot.key) ?? [];
-  const dates = (moved: boolean) => [...new Set(sales.filter((s) => !s.beforeTracking && (s.kind === "moved") === moved).map((s) => `${fmtDate(s.sellDate)}${s.activityId ? "" : " (by hand)"}`))];
+  const dates = (moved: boolean) => [...new Set(sales.filter((s) => !s.beforeTracking && (s.kind === "moved") === moved).map((s) => `${fmtDate(s.sellDate)}${s.cover ? " (to cover tax)" : s.activityId ? "" : " (by hand)"}`))];
   const soldOn = dates(false);
   const movedOn = dates(true);
   const missing = !row.inWealthfolio && !row.lot.notTracked && !sync.view.preHistory.has(row.lot.key) && sync.activities != null;
@@ -683,6 +694,10 @@ function RecordVestBody(p: { award: Award; vest: VestEvent; pricing: PricingCtx;
   const [shares, setShares] = useState(String(vest.shares));
   const [fmv, setFmv] = useState(row.fmv == null ? "" : String(row.fmv));
   const [withheld, setWithheld] = useState(String(row.withheld));
+  // Sell to cover: default to how this award's last recorded vest was handled.
+  const lastConfirmed = [...award.vests].filter((v) => v.status === "confirmed" && v.id !== vest.id).sort((a, b) => (a.vestDate < b.vestDate ? 1 : -1))[0];
+  const [cover, setCover] = useState(vest.sellToCover != null || (vest.status !== "confirmed" && lastConfirmed?.sellToCover != null));
+  const [coverPrice, setCoverPrice] = useState(vest.sellToCover?.price != null ? String(vest.sellToCover.price) : "");
   const [errors, setErrors] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
 
@@ -695,10 +710,14 @@ function RecordVestBody(p: { award: Award; vest: VestEvent; pricing: PricingCtx;
     if (f == null || f <= 0) errs.push("FMV must be more than zero.");
     if (w == null || w < 0) errs.push("Withheld shares must be zero or more.");
     if (s != null && w != null && w > s) errs.push("Withheld shares cannot exceed actual shares.");
+    const cp = cover && coverPrice.trim() ? parseNumber(coverPrice) : null;
+    if (cover && coverPrice.trim() && (cp == null || cp <= 0)) errs.push("Sale price must be more than zero, or empty to use the FMV.");
     setErrors(errs);
     if (errs.length) return;
     const confirmed = confirmVest(vest, { shares: s!, fmv: f!, sharesWithheld: w! });
     delete confirmed.snoozedUntil;
+    if (cover) confirmed.sellToCover = { ...(cp != null ? { price: cp } : {}), ...(vest.sellToCover?.activityId ? { activityId: vest.sellToCover.activityId } : {}) };
+    else delete confirmed.sellToCover;
     setBusy(true);
     try {
       await p.onSave(confirmed);
@@ -724,8 +743,15 @@ function RecordVestBody(p: { award: Award; vest: VestEvent; pricing: PricingCtx;
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="Actual shares" type="number" value={shares} onChange={setShares} />
         <Field label="FMV per share" type="number" value={fmv} onChange={setFmv} />
-        <Field label="Shares withheld" type="number" value={withheld} onChange={setWithheld} />
+        <Field label={cover ? "Shares sold to cover" : "Shares withheld"} type="number" value={withheld} onChange={setWithheld} />
       </div>
+      <SwitchField
+        label="Sell to cover"
+        checked={cover}
+        onChange={setCover}
+        hint="All shares were delivered and some were then sold for the tax, instead of being withheld. Log then adds the delivery and that sale."
+      />
+      {cover ? <Field label="Sale price per share" type="number" value={coverPrice} onChange={setCoverPrice} placeholder={fmv} hint="Empty uses the FMV" /> : null}
       <ErrorList errors={errors} />
       <DialogFooter>
         <Button type="button" variant="outline" onClick={p.onClose} disabled={busy}>

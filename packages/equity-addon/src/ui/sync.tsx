@@ -776,7 +776,7 @@ export function LotStatus({ row, sync }: { row: LotRow; sync: Sync }) {
 
 /** "Possible wash sale" under a sale at a loss with a vest or purchase within 30 days. A flag only. */
 export function WashSaleNote({ flag }: { flag: WashSaleFlag }) {
-  const what = `${flag.expected ? "expected " : ""}${flag.by} on ${fmtDate(flag.acquired)}`;
+  const what = `${flag.expected ? "expected " : ""}${flag.by} of ${flag.source} on ${fmtDate(flag.acquired)}`;
   return (
     <span className="text-warning inline-flex items-center gap-1 text-xs" title={`Sold at a loss within ${WASH_SALE_DAYS} days of a ${what}. The addon does not adjust the loss or basis.`}>
       <Icons.AlertTriangle className="size-3.5" aria-hidden="true" />

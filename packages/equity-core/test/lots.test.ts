@@ -523,7 +523,15 @@ describe("washSales", () => {
   const flags = (sales: SaleEvent[], leave?: string) => washSales(LOTS, sales, { awards: AWARDS, offerings: OFFERINGS }, leave);
 
   it("flags a loss with another vest of the symbol within 30 days", () => {
-    expect(flags([sale("s1", "a2", "2025-07-01", 45)]).get("s1")).toEqual({ saleId: "s1", acquired: "2025-06-15", by: "vest", expected: false });
+    expect(flags([sale("s1", "a2", "2025-07-01", 45)]).get("s1")).toEqual({ saleId: "s1", acquired: "2025-06-15", by: "vest", source: "award g2", expected: false });
+  });
+  it("does not count a vest whose shares all went in the same sale", () => {
+    // b1 (35 shares, also 2025-06-15) sold in the same Wealthfolio sale as the a2 loss: not replacement shares.
+    const both = [sale("s1", "a2", "2025-07-01", 45, { activityId: "x" }), sale("s2", "b1", "2025-07-01", 45, { activityId: "x", shares: 35 })];
+    expect(flags(both).get("s1")).toBeUndefined();
+    // Part of b1 left after the sale: still a possible wash sale.
+    const part = [both[0]!, { ...both[1]!, shares: 20 }];
+    expect(flags(part).get("s1")).toMatchObject({ acquired: "2025-06-15", source: "award g2" });
   });
   it("does not flag a gain, a move, or the sold lot's own vest", () => {
     const a1Only: Award[] = [{ ...AWARDS[0]!, vests: [AWARDS[0]!.vests[0]!] }];

@@ -1,11 +1,11 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Badge, Card, CardContent, Icons, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@wealthfolio/ui";
 import type { EsppOffering } from "equity-core";
 import { fmtCurrency, fmtDate, fmtPrice, fmtShares } from "../format";
 import { esppRows } from "../viewModel";
 import { ActionsMenu, type MenuAction } from "./menus";
 import { gainClass, lotGain, LotStatus } from "./sync";
-import { CardHeading } from "./parts";
+import { CardHeading, HideSoldToggle, isGone } from "./parts";
 import type { Openers, TabProps } from "./types";
 
 const COLUMNS = 13;
@@ -14,6 +14,13 @@ export function EsppTab({ data, pricing, open, sync }: TabProps) {
   const { rows, excludedCount } = useMemo(() => esppRows(data.offerings, pricing), [data.offerings, pricing]);
   // Offerings with nothing to list (no purchases yet, or all skipped/after leave date) still get a row,
   // so a freshly saved offering never vanishes and stays editable.
+  const [hideSold, setHideSold] = useState(true);
+  const gone = (r: (typeof rows)[number]) => {
+    const lot = sync.view.rowByKey.get(`espp:${r.purchase.id}`);
+    return lot != null && isGone(lot);
+  };
+  const soldCount = rows.filter(gone).length;
+  const shown = hideSold ? rows.filter((r) => !gone(r)) : rows;
   const bare = useMemo(() => data.offerings.filter((o) => !rows.some((r) => r.offering.id === o.id)), [data.offerings, rows]);
 
   if (data.offerings.length === 0) {
@@ -30,7 +37,7 @@ export function EsppTab({ data, pricing, open, sync }: TabProps) {
   return (
     <Card>
       <CardContent className="space-y-3 pt-6">
-        <CardHeading kicker="ESPP" title="Purchases" />
+        <CardHeading kicker="ESPP" title="Purchases" aside={soldCount > 0 ? <HideSoldToggle checked={hideSold} onChange={setHideSold} count={soldCount} /> : null} />
         {excludedCount > 0 ? (
           <p className="text-muted-foreground text-xs">
             Excludes {excludedCount} expected purchase{excludedCount === 1 ? "" : "s"} after leave date.
@@ -62,7 +69,7 @@ export function EsppTab({ data, pricing, open, sync }: TabProps) {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.map((r) => {
+            {shown.map((r) => {
               const lot = sync.view.rowByKey.get(`espp:${r.purchase.id}`);
               const g = lot ? lotGain(lot) : null;
               const value = lot ? (lot.held > 0 ? lot.heldValue : null) : r.currentValue;

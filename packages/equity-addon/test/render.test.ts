@@ -3,7 +3,7 @@ import { renderToString } from "react-dom/server";
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import { beforeAll, describe, expect, it } from "vitest";
-import { EquityRepository, type Settings } from "equity-core";
+import { EquityRepository, type SaleEvent, type Settings } from "equity-core";
 import { makeKv } from "../src/kv";
 import { runBoot } from "../src/boot";
 import { PriceService, type Runtime } from "../src/runtime";
@@ -119,6 +119,19 @@ describe("tab render smoke", () => {
   it("Awards: vested shares table with held, gain and status", async () => {
     const out = html(AwardsTab, await props());
     for (const h of ["Vested shares", "Vest date", "Received", "Held", "FMV at vest", "Held value", "Long-term from", "Status"]) expect(out).toContain(h);
+  });
+
+  it("Awards and ESPP: fully sold lots are hidden by default", async () => {
+    const p = await props();
+    const sales: SaleEvent[] = p.sync.view.lots.map((l, i) => ({ id: `s${i}`, sourceType: l.type, sourceId: l.sourceId, sellDate: TODAY, shares: l.shares, sellPrice: 50 }));
+    const data = { ...p.data, sales };
+    const sold = { ...p, data, sync: { ...p.sync, view: lotsView(data, null, () => null, TODAY) } };
+    const awards = html(AwardsTab, sold);
+    expect(awards).toContain("Hide sold (");
+    expect(awards).toContain("Every vest is sold or moved out.");
+    const espp = html(EsppTab, sold);
+    expect(espp).toContain("Hide sold (");
+    expect(html(EsppTab, p)).not.toContain("Hide sold");
   });
 
   it("Activity: received rows with filters, newest first", async () => {

@@ -831,6 +831,8 @@ export interface WashSaleFlag {
   /** The vest or purchase that makes it one; the nearest to the sale. */
   acquired: ISODate;
   by: "vest" | "purchase";
+  /** The award (by its number) or offering (by its date) the vest or purchase belongs to. */
+  source: string;
   /** The vest or purchase is still expected (not yet received). */
   expected: boolean;
 }
@@ -840,7 +842,8 @@ export const WASH_SALE_DAYS = 30;
 /**
  * Possible wash sales, by sale id. A flag only: the loss is not disallowed and no basis is adjusted.
  * A sale counts when its price is below the lot's cost; any other vest or purchase of the symbol (received
- * or expected, not skipped, not after the leave date) within 30 days of the sale date makes it one.
+ * or expected, not skipped, not after the leave date) within 30 days of the sale date makes it one, unless
+ * all of its shares went in the same sale (shares sold in the loss sale are not replacement shares).
  * Moves and sales before tracking have no price, so they are never flagged. Pure.
  */
 export function washSales(
@@ -849,26 +852,39 @@ export function washSales(
   data: { awards: readonly Award[]; offerings: readonly EsppOffering[] },
   leaveDate?: ISODate | null,
 ): Map<string, WashSaleFlag> {
-  const buys: { symbol: string; key: string; date: ISODate; by: "vest" | "purchase"; expected: boolean }[] = [];
-  for (const a of data.awards)
+  type Buy = { symbol: string; key: string; date: ISODate; by: "vest" | "purchase"; source: string; expected: boolean };
+  const buys: Buy[] = [];
+  for (const a of data.awards) {
+    const source = `award ${a.awardNumber?.trim() || a.id}`;
     for (const v of a.vests)
-      if (v.status !== "skipped") buys.push({ symbol: a.symbol, key: lotKey("rsu", v.id), date: v.vestDate, by: "vest", expected: v.status !== "confirmed" });
+      if (v.status !== "skipped") buys.push({ symbol: a.symbol, key: lotKey("rsu", v.id), date: v.vestDate, by: "vest", source, expected: v.status !== "confirmed" });
+  }
   for (const o of data.offerings)
     for (const p of o.purchases)
-      if (p.status !== "skipped") buys.push({ symbol: o.symbol, key: lotKey("espp", p.id), date: p.purchaseDate, by: "purchase", expected: p.status !== "confirmed" });
+      if (p.status !== "skipped")
+        buys.push({ symbol: o.symbol, key: lotKey("espp", p.id), date: p.purchaseDate, by: "purchase", source: `offering ${o.offeringDate}`, expected: p.status !== "confirmed" });
   const byKey = new Map(lots.map((l) => [l.key, l]));
   const out = new Map<string, WashSaleFlag>();
   for (const s of sales) {
     if (s.kind === "moved" || s.beforeTracking) continue;
     const lot = byKey.get(saleLotKey(s));
     if (!lot || !((s.sellPrice - lot.cost) * s.shares < -0.005)) continue;
-    let best: (typeof buys)[number] | null = null;
+    // The same sale: one Wealthfolio activity, or for records without one, the same day.
+    const sameSale = (o: SaleEvent) => (s.activityId ? o.activityId === s.activityId : !o.activityId && o.sellDate === s.sellDate && o.kind !== "moved");
+    const allSoldHere = (key: string) => {
+      const l = byKey.get(key);
+      if (!l) return false;
+      const here = sales.filter((o) => saleLotKey(o) === key && sameSale(o)).reduce((a, o) => a + o.shares, 0);
+      return l.shares - (l.cover?.shares ?? 0) - here <= EPS; // shares sold to cover were never held
+    };
+    let best: Buy | null = null;
     for (const b of buys) {
       if (b.symbol !== lot.symbol || b.key === lot.key || (leaveDate && b.date > leaveDate)) continue;
+      if (!b.expected && allSoldHere(b.key)) continue;
       const d = Math.abs(daysBetween(s.sellDate, b.date));
       if (d <= WASH_SALE_DAYS && (!best || d < Math.abs(daysBetween(s.sellDate, best.date)))) best = b;
     }
-    if (best) out.set(s.id, { saleId: s.id, acquired: best.date, by: best.by, expected: best.expected });
+    if (best) out.set(s.id, { saleId: s.id, acquired: best.date, by: best.by, source: best.source, expected: best.expected });
   }
   return out;
 }

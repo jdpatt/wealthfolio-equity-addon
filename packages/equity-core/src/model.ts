@@ -49,7 +49,7 @@ export interface TaxRates {
   statePct: number;
 }
 
-/** Defaults only; every field is overridable via Settings.taxRates. Wage bases change yearly. */
+/** Rough default rates for the estimate helpers (not stored in Settings; the tax addon owns rates). Wage bases change yearly. */
 export const DEFAULT_TAX_RATES: TaxRates = {
   federalSupplementalPct: 22,
   federalHighPct: 37,
@@ -81,8 +81,6 @@ export interface Settings {
   defaultAccountId: string | null;
   esppLookback: boolean; // default for new offerings
   esppRefundOnLeave: boolean;
-  taxRates: TaxRates;
-  esppRates: EsppRates;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -96,8 +94,6 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultAccountId: null,
   esppLookback: true,
   esppRefundOnLeave: false,
-  taxRates: DEFAULT_TAX_RATES,
-  esppRates: DEFAULT_ESPP_RATES,
 };
 
 // ---------------------------------------------------------------- RSU
@@ -121,6 +117,8 @@ export interface VestEvent {
 
 export interface Award {
   id: string;
+  /** Optional human-facing award number shown as "Award ID"; the UI falls back to `id`. */
+  awardNumber?: string;
   symbol: string;
   grantDate: ISODate;
   totalShares: number;

@@ -1,7 +1,6 @@
 /** Everything the UI needs from the host, behind small interfaces so it can be faked. */
 import type { EquityRepository, ISODate } from "equity-core";
 import { fetchRawPrices, resolveAll, type PriceDeps, type PriceMap, type RawSymbolData } from "./prices";
-import type { GoalLite } from "./viewModel";
 
 export interface AccountOption {
   id: string;
@@ -16,7 +15,6 @@ export interface Runtime {
   bootError: string | null;
   prices: PriceService;
   listAccounts(): Promise<AccountOption[]>;
-  listGoals(): Promise<GoalLite[]>;
   /** Relabels the sidebar item: "Equity (N)" while N > 0. */
   setAwaiting(n: number): void;
   log(msg: string): void;

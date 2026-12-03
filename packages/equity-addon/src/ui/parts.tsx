@@ -1,0 +1,178 @@
+/**
+ * Small building blocks on top of `@wealthfolio/ui` (host-provided at runtime, styled by the host's Tailwind CSS).
+ * Only utility classes that Wealthfolio's own screens use are used here, because the host stylesheet is
+ * generated from the host's source and the addon ships no CSS of its own.
+ */
+import { useId, type ReactNode } from "react";
+import {
+  Alert,
+  AlertDescription,
+  Input,
+  Label,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Switch,
+} from "@wealthfolio/ui";
+
+/** Small uppercase label above a card title (as on the goal page). */
+export function Kicker({ children }: { children: ReactNode }) {
+  return <div className="text-muted-foreground text-xs font-medium uppercase tracking-wider">{children}</div>;
+}
+
+export function CardHeading({ kicker, title, aside }: { kicker: string; title?: ReactNode; aside?: ReactNode }) {
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <div className="min-w-0 space-y-0.5">
+        <Kicker>{kicker}</Kicker>
+        {title ? <h2 className="text-base font-semibold">{title}</h2> : null}
+      </div>
+      {aside}
+    </div>
+  );
+}
+
+export type NoticeKind = "info" | "warning" | "error" | "success";
+
+export function Notice({ kind = "info", children }: { kind?: NoticeKind; children: ReactNode }) {
+  const variant = kind === "error" ? "destructive" : kind === "warning" ? "warning" : kind === "success" ? "success" : "default";
+  return (
+    <Alert variant={variant} role={kind === "error" ? "alert" : "status"}>
+      <AlertDescription>{children}</AlertDescription>
+    </Alert>
+  );
+}
+
+export function ErrorList({ errors }: { errors: readonly string[] }) {
+  if (errors.length === 0) return null;
+  return (
+    <Alert variant="destructive" role="alert">
+      <AlertDescription>
+        <ul className="list-disc space-y-0.5 ps-4">
+          {errors.map((e) => (
+            <li key={e}>{e}</li>
+          ))}
+        </ul>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+export function Field(p: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  type?: "text" | "number" | "date";
+  placeholder?: string;
+  hint?: string;
+  step?: string;
+  className?: string;
+  disabled?: boolean;
+}) {
+  const id = useId();
+  return (
+    <div className={`space-y-1.5 ${p.className ?? ""}`}>
+      <Label htmlFor={id}>{p.label}</Label>
+      <Input
+        id={id}
+        type={p.type ?? "text"}
+        step={p.type === "number" ? (p.step ?? "any") : undefined}
+        value={p.value}
+        placeholder={p.placeholder}
+        disabled={p.disabled}
+        aria-describedby={p.hint ? `${id}-hint` : undefined}
+        onChange={(e) => p.onChange(e.target.value)}
+      />
+      {p.hint ? (
+        <p id={`${id}-hint`} className="text-muted-foreground text-xs">
+          {p.hint}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+export interface Option<T extends string> {
+  value: T;
+  label: string;
+}
+
+export function SelectField<T extends string>(p: {
+  label: string;
+  value: T;
+  options: readonly Option<T>[];
+  onChange: (v: T) => void;
+  className?: string;
+}) {
+  const id = useId();
+  return (
+    <div className={`space-y-1.5 ${p.className ?? ""}`}>
+      <Label htmlFor={id}>{p.label}</Label>
+      <Select value={p.value} items={[...p.options]} onValueChange={(v) => p.onChange(v as T)}>
+        <SelectTrigger id={id} aria-label={p.label} className="w-full">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {p.options.map((o) => (
+            <SelectItem key={o.value} value={o.value}>
+              {o.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
+export function SwitchField(p: { label: string; checked: boolean; onChange: (v: boolean) => void; hint?: string }) {
+  const id = useId();
+  return (
+    <div className="flex items-center justify-between gap-4 rounded-md border p-3">
+      <div className="space-y-0.5">
+        <Label htmlFor={id}>{p.label}</Label>
+        {p.hint ? <p className="text-muted-foreground text-xs">{p.hint}</p> : null}
+      </div>
+      <Switch id={id} checked={p.checked} onCheckedChange={(v) => p.onChange(Boolean(v))} aria-label={p.label} />
+    </div>
+  );
+}
+
+export async function copyText(text: string): Promise<string> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return "Copied to the clipboard.";
+  } catch (e1) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      if (ok) return "Copied to the clipboard.";
+    } catch {
+      /* fall through */
+    }
+    return `Clipboard is blocked (${e1 instanceof Error ? e1.message : String(e1)}). Select the text in the box and copy it manually.`;
+  }
+}
+
+export const NA = <span className="text-muted-foreground">n/a</span>;
+
+/**
+ * Wealthfolio sandboxes addons with `sandbox="allow-scripts"` only (no `allow-forms`), so the browser
+ * aborts <form> submission before any submit event fires. Never use <form onSubmit> in this addon:
+ * wrap fields in a div with this key handler and give the save button an onClick.
+ */
+export function submitOnEnter(action: () => void) {
+  return (e: { key: string; shiftKey: boolean; target: EventTarget | null; preventDefault: () => void }) => {
+    const el = e.target as HTMLElement | null;
+    if (e.key !== "Enter" || e.shiftKey || !el || el.tagName === "TEXTAREA" || el.tagName === "BUTTON") return;
+    e.preventDefault();
+    action();
+  };
+}

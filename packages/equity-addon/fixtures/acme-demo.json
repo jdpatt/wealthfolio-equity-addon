@@ -31,27 +31,12 @@
     },
     "defaultAccountId": null,
     "esppLookback": true,
-    "esppRefundOnLeave": false,
-    "taxRates": {
-      "federalSupplementalPct": 22,
-      "federalHighPct": 37,
-      "federalHighThreshold": 1000000,
-      "socialSecurityPct": 6.2,
-      "socialSecurityWageBase": 176100,
-      "medicarePct": 1.45,
-      "additionalMedicarePct": 0.9,
-      "additionalMedicareThreshold": 200000,
-      "statePct": 0
-    },
-    "esppRates": {
-      "ordinaryPct": 32,
-      "shortTermCapGainPct": 32,
-      "longTermCapGainPct": 15
-    }
+    "esppRefundOnLeave": false
   },
   "awards": [
     {
       "id": "acme-g1",
+      "awardNumber": "A-1001",
       "symbol": "ACME",
       "grantDate": "2025-03-01",
       "totalShares": 400,
@@ -144,6 +129,7 @@
     },
     {
       "id": "acme-g2",
+      "awardNumber": "A-1002",
       "symbol": "ACME",
       "grantDate": "2025-11-01",
       "totalShares": 600,

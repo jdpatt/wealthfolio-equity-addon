@@ -39,6 +39,14 @@ describe("keys", () => {
 });
 
 describe("repository basics", () => {
+  it("drops settings fields that are no longer part of Settings (old taxRates/esppRates), on read and on import", async () => {
+    const { kv, repo } = repoOf();
+    const legacy = { ...SETTINGS, taxRates: { statePct: 5 }, esppRates: { ordinaryPct: 32 } };
+    await kv.set(Keys.settings, JSON.stringify(legacy));
+    expect(await repo.getSettings()).toEqual(SETTINGS);
+    await repo.importAll({ ...(await repo.exportAll()), settings: legacy as never });
+    expect(JSON.parse((await kv.get(Keys.settings))!)).toEqual(SETTINGS);
+  });
   it("round-trips settings, awards, offerings and writes the index last", async () => {
     const { kv, repo } = repoOf();
     expect(await repo.getSettings()).toMatchObject({ withholdElectionPct: 22 }); // defaults

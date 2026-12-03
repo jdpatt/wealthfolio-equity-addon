@@ -1,216 +1,244 @@
-import { useState } from "react";
-import type { Award } from "equity-core";
-import { fmtShares } from "../format";
+import { Fragment, useMemo, useState } from "react";
+import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import {
-  awardToForm,
-  describeError,
-  emptyAwardForm,
-  formToAward,
-  generateSchedule,
-  newId,
-  parseNumber,
-  scheduleDifference,
-  type AwardForm,
-} from "../viewModel";
-import { Btn, Errors, Message, S, SelectInput, TextInput } from "./kit";
-import type { TabProps } from "./types";
+  AnimatedToggleGroup,
+  Badge,
+  Card,
+  CardContent,
+  Icons,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@wealthfolio/ui";
+import type { Award } from "equity-core";
+import { fmtCurrency, fmtCurrency0, fmtDate, fmtMonth, fmtShares } from "../format";
+import { awardLabel, CHART_RANGES, cumulativeSeries, groupByMonth, unvestedRows, type ChartRange, type UnvestedRow } from "../viewModel";
+import { CardHeading, Notice } from "./parts";
+import { ActionsMenu } from "./menus";
+import type { Openers, TabProps } from "./types";
 
-export function AwardsTab({ data, pricing, actions }: TabProps) {
-  const [form, setForm] = useState<AwardForm | null>(null);
-  const [errors, setErrors] = useState<string[]>([]);
-  const [msg, setMsg] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+type Mode = "shares" | "value";
 
-  const existing = form?.id ? data.awards.find((a) => a.id === form.id) ?? null : null;
+export function AwardsTab({ data, pricing, today, open }: TabProps) {
+  const view = useMemo(() => unvestedRows(data.awards, pricing), [data.awards, pricing]);
+  const groups = useMemo(() => groupByMonth(view.rows), [view.rows]);
+  const leave = data.settings.leaveDate;
 
-  const save = async () => {
-    if (!form) return;
-    const r = formToAward(form, existing, pricing);
-    setErrors(r.errors);
-    if (!r.value) return;
-    setBusy(true);
-    try {
-      await actions.saveAward(r.value);
-      setForm(null);
-      setMsg(`Saved award ${r.value.symbol}.`);
-    } catch (e) {
-      setErrors([describeError(e)]);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const remove = async (a: Award) => {
-    setBusy(true);
-    try {
-      await actions.deleteAward(a.id);
-      setConfirmDelete(null);
-      setMsg(`Deleted award ${a.symbol}.`);
-    } catch (e) {
-      setErrors([describeError(e)]);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (form) return <AwardEditor form={form} setForm={setForm} errors={errors} busy={busy} onSave={save} onCancel={() => { setForm(null); setErrors([]); }} existing={existing} globalElection={pricing.settings.withholdElectionPct} />;
+  if (data.awards.length === 0) {
+    return (
+      <Card>
+        <CardContent className="space-y-1 py-10 text-center">
+          <p className="font-medium">No awards yet</p>
+          <p className="text-muted-foreground text-sm">Use Add award at the top right, or import data from Settings.</p>
+        </CardContent>
+      </Card>
+    );
+  }
 
   return (
-    <div>
-      <div style={S.row}>
-        <Btn primary onClick={() => { setForm(emptyAwardForm()); setErrors([]); setMsg(null); }}>
-          Add award
-        </Btn>
-      </div>
-      {msg ? <Message kind="ok">{msg}</Message> : null}
-      <Errors errors={errors} />
-      {data.awards.length === 0 ? <Message kind="note">No awards yet. Add one, or import data on the Data tab.</Message> : null}
-      {data.awards.map((a) => {
-        const counts = a.vests.reduce<Record<string, number>>((m, v) => ((m[v.status] = (m[v.status] ?? 0) + 1), m), {});
-        return (
-          <div key={a.id} style={S.card}>
-            <div style={S.row}>
-              <strong>{a.symbol}</strong>
-              <span>granted {a.grantDate}</span>
-              <span>{fmtShares(a.totalShares)} shares</span>
-              <span style={S.muted}>
-                election {a.withholdElectionPct != null ? `${a.withholdElectionPct}% (override)` : `${pricing.settings.withholdElectionPct}% (global)`}
-              </span>
-            </div>
-            {a.notes ? <div style={S.muted}>{a.notes}</div> : null}
-            <div style={S.muted}>
-              {a.vests.length} vests: {Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(", ") || "none"}
-            </div>
-            <div style={S.row}>
-              <Btn onClick={() => { setForm(awardToForm(a)); setErrors([]); setMsg(null); }}>Edit</Btn>
-              {confirmDelete === a.id ? (
-                <>
-                  <span>Delete this award and all {a.vests.length} vests? This cannot be undone.</span>
-                  <Btn onClick={() => void remove(a)} disabled={busy}>
-                    Yes, delete
-                  </Btn>
-                  <Btn onClick={() => setConfirmDelete(null)}>Keep</Btn>
-                </>
-              ) : (
-                <Btn onClick={() => setConfirmDelete(a.id)}>Delete</Btn>
-              )}
-            </div>
-          </div>
-        );
-      })}
+    <div className="space-y-4">
+      <FutureVesting rows={view.rows} today={today} excluded={view.excludedCount} leave={leave} />
+      <Card>
+        <CardContent className="space-y-3 pt-6">
+          <CardHeading kicker="Vesting schedule" title="Future vesting details" />
+          {groups.length === 0 ? (
+            <p className="text-muted-foreground text-sm">No unvested awards. Confirmed vests are counted as owned on the Overview tab.</p>
+          ) : (
+            <Table aria-label="Future vesting details">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Vesting date</TableHead>
+                  <TableHead className="text-end">Quantity</TableHead>
+                  <TableHead className="text-end">Current market value</TableHead>
+                  <TableHead>Award date</TableHead>
+                  <TableHead>Symbol</TableHead>
+                  <TableHead>Award ID</TableHead>
+                  <TableHead>Type</TableHead>
+                  <TableHead className="w-10">
+                    <span className="sr-only">Actions</span>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {groups.map((g) => (
+                  <Fragment key={g.key}>
+                    <TableRow className="bg-muted/40 font-semibold">
+                      <TableCell>{fmtMonth(g.key)}</TableCell>
+                      <TableCell className="text-end tabular-nums">{fmtShares(g.shares)}</TableCell>
+                      <TableCell className="text-end tabular-nums">{fmtCurrency(g.value)}</TableCell>
+                      <TableCell colSpan={5} />
+                    </TableRow>
+                    {g.rows.map((r) => (
+                      <VestTableRow key={r.key} row={r} open={open} />
+                    ))}
+                  </Fragment>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+      <AwardList awards={data.awards} open={open} />
     </div>
   );
 }
 
-function AwardEditor(p: {
-  form: AwardForm;
-  setForm: (f: AwardForm) => void;
-  errors: string[];
-  busy: boolean;
-  onSave: () => void;
-  onCancel: () => void;
-  existing: Award | null;
-  globalElection: number;
-}) {
-  const { form, setForm } = p;
-  const [gen, setGen] = useState({ first: "", count: "8", months: "3" });
-  const [genErr, setGenErr] = useState<string | null>(null);
-  const patch = (x: Partial<AwardForm>) => setForm({ ...form, ...x });
-  const diff = scheduleDifference(form);
-  const lockedIds = new Set((p.existing?.vests ?? []).filter((v) => v.status === "confirmed" || v.status === "skipped").map((v) => v.id));
-  const statusOf = (id: string) => p.existing?.vests.find((v) => v.id === id)?.status ?? "new";
+function VestTableRow({ row, open }: { row: UnvestedRow; open: Openers }) {
+  return (
+    <TableRow>
+      <TableCell className="ps-6">{fmtDate(row.vestDate)}</TableCell>
+      <TableCell className="text-end tabular-nums">{fmtShares(row.shares)}</TableCell>
+      <TableCell className="text-end tabular-nums">{fmtCurrency(row.value)}</TableCell>
+      <TableCell>{fmtDate(row.grantDate)}</TableCell>
+      <TableCell>{row.symbol}</TableCell>
+      <TableCell>{row.awardId}</TableCell>
+      <TableCell>
+        <Badge variant="secondary">RSU</Badge>
+      </TableCell>
+      <TableCell>
+        <AwardMenu award={row.award} open={open} />
+      </TableCell>
+    </TableRow>
+  );
+}
 
-  const generate = () => {
-    setGenErr(null);
-    try {
-      const total = parseNumber(form.totalShares);
-      const count = parseNumber(gen.count);
-      const months = parseNumber(gen.months);
-      if (total == null || total <= 0) throw new RangeError("Enter the award's total shares first.");
-      if (!gen.first) throw new RangeError("Enter the first vest date.");
-      const prefix = form.id ?? newId("award");
-      const rows = generateSchedule({ totalShares: total, firstVestDate: gen.first, count: count ?? 0, monthsBetween: months ?? 0, idPrefix: prefix });
-      // Keep confirmed or skipped vests as they are; replace the rest with the generated schedule.
-      const kept = form.rows.filter((r) => lockedIds.has(r.id));
-      const keptShares = kept.reduce((a, r) => a + (parseNumber(r.shares) ?? 0), 0);
-      const newRows = rows.map((r) => ({ id: kept.some((k) => k.id === r.id) ? newId(prefix) : r.id, vestDate: r.vestDate, shares: String(r.shares) }));
-      if (keptShares > 0) setGenErr(`Kept ${kept.length} confirmed or skipped vest(s) (${fmtShares(keptShares)} shares); the generated rows still cover the full total, so check the difference below.`);
-      patch({ id: form.id, rows: [...kept, ...newRows] });
-    } catch (e) {
-      setGenErr(e instanceof Error ? e.message : String(e));
-    }
-  };
+function AwardMenu({ award, open }: { award: Award; open: Openers }) {
+  return (
+    <ActionsMenu
+      label={`Actions for award ${awardLabel(award)}`}
+      size="icon-sm"
+      actions={[
+        { label: "Edit award", icon: Icons.Pencil, onClick: () => open.editAward(award) },
+        { label: "Delete award", icon: Icons.Trash, destructive: true, onClick: () => open.deleteAward(award) },
+      ]}
+    />
+  );
+}
 
-  const setRow = (i: number, x: Partial<AwardForm["rows"][number]>) => patch({ rows: form.rows.map((r, j) => (j === i ? { ...r, ...x } : r)) });
+function AwardList({ awards, open }: { awards: readonly Award[]; open: Openers }) {
+  return (
+    <Card>
+      <CardContent className="space-y-3 pt-6">
+        <CardHeading kicker="Awards" title="Your awards" />
+        <Table aria-label="Awards">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Award ID</TableHead>
+              <TableHead>Symbol</TableHead>
+              <TableHead>Award date</TableHead>
+              <TableHead className="text-end">Total shares</TableHead>
+              <TableHead className="text-end">Unvested</TableHead>
+              <TableHead className="text-end">Vested</TableHead>
+              <TableHead className="w-10">
+                <span className="sr-only">Actions</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {awards.map((a) => (
+              <TableRow key={a.id}>
+                <TableCell>
+                  {awardLabel(a)}
+                  {a.notes ? <div className="text-muted-foreground text-xs">{a.notes}</div> : null}
+                </TableCell>
+                <TableCell>{a.symbol}</TableCell>
+                <TableCell>{fmtDate(a.grantDate)}</TableCell>
+                <TableCell className="text-end tabular-nums">{fmtShares(a.totalShares)}</TableCell>
+                <TableCell className="text-end tabular-nums">{a.vests.filter((v) => v.status === "forecast").length}</TableCell>
+                <TableCell className="text-end tabular-nums">{a.vests.filter((v) => v.status === "confirmed").length}</TableCell>
+                <TableCell>
+                  <AwardMenu award={a} open={open} />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+  );
+}
+
+const RANGE_ITEMS = CHART_RANGES.map((r) => ({ value: r, label: r, "aria-label": r === "All" ? "All time" : `Next ${r}` }));
+const MODE_ITEMS: { value: Mode; label: string }[] = [
+  { value: "shares", label: "Shares" },
+  { value: "value", label: "Market value" },
+];
+
+const dayNumber = (iso: string) => Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10))) / 86_400_000;
+const shortDate = (n: number) => {
+  const d = new Date(n * 86_400_000);
+  return fmtDate(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`);
+};
+const axisDate = (n: number) => {
+  const d = new Date(n * 86_400_000);
+  return `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getUTCMonth()]} ${String(d.getUTCFullYear()).slice(2)}`;
+};
+
+export function FutureVesting({ rows, today, excluded, leave }: { rows: readonly UnvestedRow[]; today: string; excluded: number; leave: string | null }) {
+  const [mode, setMode] = useState<Mode>("shares");
+  const [range, setRange] = useState<ChartRange>("All");
+  const series = useMemo(() => cumulativeSeries(rows, range, today).map((p) => ({ ...p, t: dayNumber(p.date) })), [rows, range, today]);
+  const totalShares = rows.reduce((a, r) => a + r.shares, 0);
+  const totalValue = rows.some((r) => r.value == null) ? null : rows.reduce((a, r) => a + (r.value ?? 0), 0);
+  const fmtY = (n: number) => (mode === "value" ? fmtCurrency0(n) : fmtShares(n));
 
   return (
-    <form onSubmit={(e) => { e.preventDefault(); p.onSave(); }}>
-      <h2 style={S.h2}>{form.id ? "Edit award" : "New award"}</h2>
-      <div style={S.row}>
-        <TextInput label="Symbol" value={form.symbol} onChange={(v) => patch({ symbol: v })} width={110} placeholder="ACME" />
-        <TextInput label="Grant date" type="date" value={form.grantDate} onChange={(v) => patch({ grantDate: v })} width={160} />
-        <TextInput label="Total shares" type="number" step="any" value={form.totalShares} onChange={(v) => patch({ totalShares: v })} width={130} />
-        <TextInput
-          label="Withholding election override (%)"
-          type="number"
-          step="any"
-          value={form.election}
-          onChange={(v) => patch({ election: v })}
-          width={230}
-          hint={`Blank uses the global ${p.globalElection}%`}
-        />
-      </div>
-      <div style={S.row}>
-        <TextInput label="Notes" value={form.notes} onChange={(v) => patch({ notes: v })} width={420} />
-      </div>
-
-      <h3 style={S.h3}>Schedule helper</h3>
-      <div style={S.row}>
-        <TextInput label="First vest date" type="date" value={gen.first} onChange={(v) => setGen({ ...gen, first: v })} width={160} />
-        <TextInput label="Number of vests" type="number" value={gen.count} onChange={(v) => setGen({ ...gen, count: v })} width={130} />
-        <SelectInput
-          label="Months between vests"
-          value={gen.months}
-          options={[1, 2, 3, 4, 6, 12].map((m) => ({ value: String(m), label: String(m) }))}
-          onChange={(v) => setGen({ ...gen, months: v })}
-          width={170}
-        />
-        <Btn onClick={generate}>Generate vest rows</Btn>
-      </div>
-      <div style={S.muted}>Splits the total evenly into whole shares; any remainder goes on the last vest.</div>
-      {genErr ? <Message kind="notice">{genErr}</Message> : null}
-
-      <h3 style={S.h3}>Vest events</h3>
-      {form.rows.length === 0 ? <Message kind="note">No vest rows yet. Generate a schedule or add rows by hand.</Message> : null}
-      {form.rows.map((r, i) => (
-        <div key={r.id} style={S.row}>
-          <TextInput label={`Vest ${i + 1} date`} type="date" value={r.vestDate} onChange={(v) => setRow(i, { vestDate: v })} width={160} />
-          <TextInput label={`Vest ${i + 1} shares`} type="number" step="any" value={r.shares} onChange={(v) => setRow(i, { shares: v })} width={120} />
-          <span style={{ ...S.muted, minWidth: 110 }}>{statusOf(r.id)}</span>
-          <Btn onClick={() => patch({ rows: form.rows.filter((_, j) => j !== i) })} title={`Remove vest ${i + 1}`}>
-            Remove vest {i + 1}
-          </Btn>
+    <Card>
+      <CardContent className="space-y-4 pt-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <CardHeading kicker="Future vesting" title="Unvested total" />
+            <div className="text-2xl font-bold tabular-nums" aria-live="polite">
+              {mode === "value" ? fmtCurrency(totalValue) : `${fmtShares(totalShares)} shares`}
+            </div>
+            <div className="text-muted-foreground text-xs">
+              {mode === "value" ? `${fmtShares(totalShares)} shares` : fmtCurrency(totalValue)}
+              {excluded > 0 ? ` · excludes ${excluded} vest${excluded === 1 ? "" : "s"} after leave date${leave ? ` (${fmtDate(leave)})` : ""}` : ""}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <AnimatedToggleGroup<Mode> variant="default" size="sm" rounded="full" className="bg-muted/60 p-1" items={MODE_ITEMS} value={mode} onValueChange={setMode} aria-label="Chart measure" />
+            <AnimatedToggleGroup<ChartRange> variant="default" size="sm" rounded="full" className="bg-muted/60 p-1" items={RANGE_ITEMS} value={range} onValueChange={setRange} aria-label="Chart range" />
+          </div>
         </div>
-      ))}
-      <div style={S.row}>
-        <Btn onClick={() => patch({ rows: [...form.rows, { id: `${form.id ?? "new"}-v${Date.now().toString(36)}${form.rows.length}`, vestDate: "", shares: "" }] })}>Add vest row</Btn>
-      </div>
-      {diff != null && form.rows.length > 0 && diff !== 0 ? (
-        <Message kind="notice">
-          Vest rows total {fmtShares(parseNumber(form.totalShares)! + diff)} shares, {fmtShares(Math.abs(diff))} {diff > 0 ? "more" : "fewer"} than the award total.
-        </Message>
-      ) : null}
-
-      <Errors errors={p.errors} />
-      <div style={S.row}>
-        <Btn primary type="submit" onClick={() => {}} disabled={p.busy}>
-          Save award
-        </Btn>
-        <Btn onClick={p.onCancel} disabled={p.busy}>
-          Cancel
-        </Btn>
-      </div>
-    </form>
+        {rows.length === 0 ? (
+          <Notice>No unvested awards to chart.</Notice>
+        ) : (
+          <div className="h-64 w-full" role="img" aria-label={`Cumulative unvested ${mode === "value" ? "market value" : "shares"} over the selected range`}>
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={series} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+                <defs>
+                  <linearGradient id="equity-unvested-fill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="var(--chart-1)" stopOpacity={0.3} />
+                    <stop offset="95%" stopColor="var(--chart-1)" stopOpacity={0.02} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="var(--border)" />
+                <XAxis dataKey="t" type="number" scale="time" domain={["dataMin", "dataMax"]} tickFormatter={axisDate} tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} minTickGap={40} />
+                <YAxis tickFormatter={fmtY} tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} width={64} />
+                <Tooltip
+                  cursor={{ stroke: "var(--border)" }}
+                  content={({ active, payload }) => {
+                    const p = active ? (payload?.[0]?.payload as (typeof series)[number] | undefined) : undefined;
+                    if (!p) return null;
+                    return (
+                      <div className="bg-popover text-popover-foreground rounded-md border p-2 text-xs shadow-md">
+                        <div className="font-medium">{shortDate(p.t)}</div>
+                        <div className="tabular-nums">{fmtShares(p.shares)} shares</div>
+                        <div className="tabular-nums">{fmtCurrency(p.value)}</div>
+                      </div>
+                    );
+                  }}
+                />
+                <Area type="stepAfter" dataKey={mode} stroke="var(--chart-1)" strokeWidth={2} fill="url(#equity-unvested-fill)" isAnimationActive={false} />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }

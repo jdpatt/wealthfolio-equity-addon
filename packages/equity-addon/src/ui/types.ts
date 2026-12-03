@@ -23,6 +23,14 @@ export interface Actions {
   refreshPrices(): Promise<void>;
 }
 
+/** Dialog openers owned by the page shell, so header buttons and row menus share one set of dialogs. */
+export interface Openers {
+  editAward(a: Award | null): void;
+  deleteAward(a: Award): void;
+  editOffering(o: EsppOffering | null): void;
+  deleteOffering(o: EsppOffering): void;
+}
+
 export interface TabProps {
   data: Data;
   prices: PriceMap;
@@ -30,4 +38,5 @@ export interface TabProps {
   today: ISODate;
   actions: Actions;
   runtime: Runtime;
+  open: Openers;
 }

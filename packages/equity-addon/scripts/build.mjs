@@ -10,8 +10,12 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = resolve(root, "dist");
 const zipsDir = resolve(root, "dist-zips");
+// Same set as the official addons' vite.config.ts (hostProvidedDependencies), plus the SDK subpaths already used.
 const external = [
+  "@tanstack/react-query",
   "@wealthfolio/addon-sdk", "@wealthfolio/addon-sdk/types", "@wealthfolio/addon-sdk/permissions",
+  "@wealthfolio/ui", "@wealthfolio/ui/chart",
+  "date-fns", "lucide-react", "recharts",
   "react", "react-dom", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime",
 ];
 

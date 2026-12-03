@@ -4,7 +4,7 @@ import { runBoot } from "./boot";
 import { makeKv } from "./kv";
 import { PriceService, refreshPricesFromRepo, type Runtime } from "./runtime";
 import { App } from "./ui/App";
-import { ADDON_ID, ROUTE_PATH, localToday, sidebarLabel, type GoalLite } from "./viewModel";
+import { ADDON_ID, ROUTE_PATH, localToday, sidebarLabel } from "./viewModel";
 
 const ICON = "chart-line" as const;
 
@@ -46,17 +46,6 @@ export const createEnable = (today: () => string = () => localToday()): AddonEna
     async listAccounts() {
       const accounts = await ctx.api.accounts.getAll();
       return accounts.map((a) => ({ id: a.id, name: a.name, currency: a.currency }));
-    },
-    async listGoals(): Promise<GoalLite[]> {
-      const goals = await ctx.api.goals.getAll();
-      return goals.map((g) => ({
-        id: g.id,
-        title: g.title,
-        targetAmount: typeof g.targetAmount === "number" ? g.targetAmount : null,
-        currentValue: typeof g.summaryCurrentValue === "number" ? g.summaryCurrentValue : null,
-        currency: g.currency ?? null,
-        targetDate: g.targetDate ?? null,
-      }));
     },
   };
 

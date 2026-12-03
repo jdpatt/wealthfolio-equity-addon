@@ -6,3 +6,4 @@ export * from "./espp.js";
 export * from "./leaveDate.js";
 export * from "./vestScan.js";
 export * from "./storage.js";
+export * from "./lots.js";

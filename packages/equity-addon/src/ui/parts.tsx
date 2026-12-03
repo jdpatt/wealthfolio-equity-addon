@@ -4,9 +4,11 @@
  * generated from the host's source and the addon ships no CSS of its own.
  */
 import { useId, type ReactNode } from "react";
+import type { LotRow } from "equity-core";
 import {
   Alert,
   AlertDescription,
+  Checkbox,
   Input,
   Label,
   Select,
@@ -141,6 +143,22 @@ export function SwitchField(p: { label: string; checked: boolean; onChange: (v: 
         {p.hint ? <p className="text-muted-foreground text-xs">{p.hint}</p> : null}
       </div>
       <Switch id={id} checked={p.checked} onCheckedChange={(v) => p.onChange(Boolean(v))} aria-label={p.label} />
+    </div>
+  );
+}
+
+/** A lot with no shares left here: all sold or moved out. */
+export const isGone = (r: Pick<LotRow, "holding">): boolean => r.holding === "sold" || r.holding === "moved";
+
+/** "Hide sold" for the Vested and Purchases tables: leaves out lots with no shares held. */
+export function HideSoldToggle({ checked, onChange, count }: { checked: boolean; onChange: (v: boolean) => void; count: number }) {
+  const id = useId();
+  return (
+    <div className="flex items-center gap-2">
+      <Checkbox id={id} checked={checked} onCheckedChange={(v) => onChange(v === true)} />
+      <Label htmlFor={id} className="text-muted-foreground text-xs font-normal">
+        Hide sold{count > 0 ? ` (${count})` : ""}
+      </Label>
     </div>
   );
 }

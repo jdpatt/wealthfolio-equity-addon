@@ -16,7 +16,7 @@ import {
 import type { Award } from "equity-core";
 import { fmtCurrency, fmtCurrency0, fmtDate, fmtMonth, fmtPrice, fmtShares } from "../format";
 import { awardLabel, awardShareSplit, CHART_RANGES, cumulativeSeries, groupByMonth, unvestedRows, type ChartRange, type UnvestedRow } from "../viewModel";
-import { CardHeading, Notice } from "./parts";
+import { CardHeading, HideSoldToggle, isGone, Notice } from "./parts";
 import { ActionsMenu } from "./menus";
 import { gainClass, lotGain, LotStatus, type Sync } from "./sync";
 import type { Openers, TabProps } from "./types";
@@ -109,13 +109,16 @@ function VestTableRow({ row, open }: { row: UnvestedRow; open: Openers }) {
 
 /** Vests that delivered shares: what is still held, what was sold, and whether Wealthfolio has them. */
 function VestedCard({ awards, sync }: { awards: readonly Award[]; sync: Sync }) {
-  const rows = sync.view.rows.filter((r) => r.lot.type === "rsu").sort((a, b) => (a.lot.acquired < b.lot.acquired ? 1 : -1));
-  if (rows.length === 0) return null;
+  const [hideSold, setHideSold] = useState(true);
+  const all = sync.view.rows.filter((r) => r.lot.type === "rsu").sort((a, b) => (a.lot.acquired < b.lot.acquired ? 1 : -1));
+  if (all.length === 0) return null;
+  const soldCount = all.filter(isGone).length;
+  const rows = hideSold ? all.filter((r) => !isGone(r)) : all;
   const byId = new Map(awards.map((a) => [a.id, a]));
   return (
     <Card>
       <CardContent className="space-y-3 pt-6">
-        <CardHeading kicker="Vested" title="Vested shares" />
+        <CardHeading kicker="Vested" title="Vested shares" aside={soldCount > 0 ? <HideSoldToggle checked={hideSold} onChange={setHideSold} count={soldCount} /> : null} />
         <p className="text-muted-foreground text-xs">Received is net of shares withheld for tax. Cost is the FMV at vest. Gain adds the gain on held shares and on mapped sales.</p>
         <Table aria-label="Vested shares">
           <TableHeader>
@@ -135,6 +138,13 @@ function VestedCard({ awards, sync }: { awards: readonly Award[]; sync: Sync }) 
             </TableRow>
           </TableHeader>
           <TableBody>
+            {rows.length === 0 ? (
+              <TableRow>
+                <TableCell colSpan={10} className="text-muted-foreground py-6 text-center text-sm">
+                  Every vest is sold or moved out.
+                </TableCell>
+              </TableRow>
+            ) : null}
             {rows.map((r) => {
               const award = byId.get(r.lot.parentId);
               const { gain, realized } = lotGain(r);

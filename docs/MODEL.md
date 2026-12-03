@@ -1,0 +1,96 @@
+# Model
+
+Derived from `packages/equity-core/src` and `packages/equity-addon/src/viewModel.ts`. If this file and the code disagree, the code wins.
+
+## Conventions
+
+- Dates are ISO `YYYY-MM-DD` strings, compared as strings. No time zones. "Today" is the local date.
+- Percent fields hold percent numbers (22 means 22%).
+- Money rounds to 2 decimals, prices to 4, half away from zero.
+- Adding years clamps Feb 29 to Feb 28 in non-leap years.
+
+## Vest statuses
+
+- `forecast`: scheduled, not yet due.
+- `awaiting-confirmation`: a forecast vest dated strictly before today. Set by a scan at boot and when an award is saved. A vest dated today stays `forecast`.
+- `confirmed`: you recorded the actuals.
+- `skipped`: you skipped it. Counted nowhere.
+
+## Needs input
+
+- Prompted: `awaiting-confirmation` and not snoozed, oldest first.
+- Record actuals: status becomes `confirmed`. Any actual you leave blank falls back to an earlier actual, then to the estimate (shares, FMV, shares withheld).
+- Not yet: snoozes for 7 days. Snoozed while `snoozedUntil` is after today. The status does not change.
+- Skip: status becomes `skipped`.
+- The sidebar shows "Equity (N)" with N = prompted vests (snoozed ones are not counted).
+- Awaiting vests are in neither owned nor unvested until you record or skip them. Overview shows how many are waiting.
+- Editing an award keeps `confirmed` and `skipped` vests (date and shares may change, actuals stay). A snooze is kept only if the vest date did not change.
+
+## Withholding
+
+- Election is a percent of gross shares. Global setting, with an optional per-award override.
+- Election is clamped to 0 to 100. Withheld shares = shares x election, rounded to a whole number by the rounding rule, then clamped to 0 to shares.
+- Rounding rules: `nearest` (half up), `floor`, `ceil`.
+- Net shares = shares - withheld shares. Values use the vest FMV.
+- A confirmed vest uses its actuals: actual shares, actual FMV, actual shares withheld.
+
+## Current price
+
+- Source order for a symbol: the quote history of a held instrument (holdings are searched across all accounts, case-insensitive symbol match), taking the newest quote; else your manual price for that symbol; else none.
+- If the quote lookup fails (for example during a recalculation), cached prices are used before the manual price. If the symbol is cleanly not held, the manual price comes before cached prices.
+- The price cache (`eq:cache:prices`) is disposable and not indexed.
+- No price: values show as missing, and sums that include that symbol are missing too. A sum is never understated.
+
+## Price for a vest
+
+- A vest dated today or earlier: the closest close on or before the date; else the manual price.
+- A future vest: the current price. There is no price projection (removed in 0.2.0).
+- Overview, the Awards chart and table, Next vest and Coming up value shares at the current price.
+
+## Leave date
+
+- Optional. Forecast vests and forecast ESPP purchases dated after it are dropped. An event on the leave date is included.
+- Confirmed items are never dropped.
+- The count of dropped events is shown.
+
+## Owned and unvested
+
+- Owned = confirmed RSU net shares (shares - withheld) + confirmed ESPP purchase shares.
+- Unvested = forecast RSU vests on or before the leave date, gross shares, valued at the current price.
+- Total = owned + unvested. Prices are per symbol.
+- These figures exist only inside the addon. Nothing is written to Wealthfolio, so net worth is unchanged.
+
+## Next vest and coming up
+
+- Next vest: the earliest forecast vest dated today or later, summed across awards vesting that day.
+- Coming up (up to 6, soonest first): later forecast RSU vests (the next-vest day is left out), forecast ESPP purchases dated today or later, and qualifying dates of purchases already made, if today or later.
+- The future-vesting chart is a stepped cumulative series: zero today, a step on each vest date in range (3M, 6M, 1Y, 2Y, 3Y, All), ending on the range end. Unpriced vests add shares but no value.
+
+## ESPP
+
+- One offering per subscription. A reset or a new subscription is a new offering.
+- Subscription price (`offeringFmv`) is the price at offering. Purchase FMV is the price at purchase.
+- Purchase price = (1 - discount%) x base, rounded to 4 decimals.
+  - Lookback on: base = lower of subscription price and purchase FMV.
+  - Lookback off: base = purchase FMV.
+- You may enter a purchase price yourself. A blank field uses the formula.
+- Amount paid = shares x purchase price, rounded to 2 decimals.
+- Qualifying date = later of (offering date + 2 years) and (purchase date + 1 year), plus 1 day. A sale qualifies on or after that date. This matches the IRS "more than 2 years / more than 1 year" tests.
+- Status: "Qualified" when today is on or after the qualifying date, else "Not yet (N days)".
+- Gain = current value - amount paid.
+- Skipped purchases are hidden. Rows are sorted newest purchase first.
+
+## RSU holding period
+
+- `equity-core` marks a sale long-term only if it is more than 1 year after the vest date, else short-term. The addon UI does not use this yet.
+- `equity-core` also contains tax and sell-or-wait helpers and a sales store. The UI does not use them. Tax rates were removed from settings in 0.2.0.
+
+## Storage
+
+- Keys: `eq:index`, `eq:settings`, `eq:award:<id>`, `eq:espp:<id>`, `eq:sales:<year>` (further chunks `eq:sales:<year>:<n>`), `eq:cache:prices`.
+- Values are JSON text. The index lists award ids, offering ids, sale chunk counts and modified stamps. Ids match `[A-Za-z0-9_.-]`, up to 64 characters.
+- Size cap: 250,000 bytes for the whole serialized row `{addon_id, key, value}`, measured in UTF-8. Over it, saving throws `ValueTooLargeError` and nothing is written. Sales split into chunks to stay under it.
+- Write order: records, then index. Delete order: index, then record. A crash leaves an unindexed record at worst.
+- Repair index: keeps listed ids whose record exists, drops dangling ones, re-adopts named candidates, and re-counts sale chunks.
+- Export is one JSON bundle: format `equity-core-export`, schema version, index, settings, awards, offerings, sales.
+- Import checks format and schema version (a newer schema is refused) and the size cap before writing. Replace removes records not in the bundle. Merge keeps them. Settings are normalised: defaults filled in, unknown keys dropped.

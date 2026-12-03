@@ -28,7 +28,6 @@ import {
   type EsppPurchase,
   type FmvResult,
   type ISODate,
-  type PriceAdjust,
   type Settings,
   type VestEvent,
   type VestStatus,
@@ -118,12 +117,6 @@ export interface PricingCtx {
   settings: Settings;
 }
 
-export const adjustOf = (s: Settings): PriceAdjust => ({
-  priceMode: s.priceMode,
-  priceGrowthPctPerYear: s.priceGrowthPctPerYear,
-  priceHaircutPct: s.priceHaircutPct,
-});
-
 export function fmvFor(symbol: string, date: ISODate, ctx: PricingCtx): FmvResult {
   const sp = priceFor(ctx.prices, symbol);
   return fmvForDate({
@@ -131,7 +124,6 @@ export function fmvFor(symbol: string, date: ISODate, ctx: PricingCtx): FmvResul
     today: ctx.today,
     quotes: sp?.quotes ?? [],
     manualPrice: manualFor(ctx.settings.manualPrices, symbol),
-    adjust: adjustOf(ctx.settings),
   });
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Tabs, TabsContent, TabsList, TabsTrigger } from "@wealthfolio/ui";
-import { isIsoDate, type PriceMode, type RoundingRule, type Settings } from "equity-core";
+import { isIsoDate, type RoundingRule, type Settings } from "equity-core";
 import { describeError, parseNumber } from "../viewModel";
 import { normSymbol } from "../prices";
 import type { AccountOption, Runtime } from "../runtime";
@@ -28,9 +28,6 @@ function SettingsBody({ settings: s, actions, runtime, onClose }: { settings: Se
   const [leave, setLeave] = useState(s.leaveDate ?? "");
   const [election, setElection] = useState(String(s.withholdElectionPct));
   const [rounding, setRounding] = useState<RoundingRule>(s.roundingRule);
-  const [mode, setMode] = useState<PriceMode>(s.priceMode);
-  const [growth, setGrowth] = useState(String(s.priceGrowthPctPerYear));
-  const [haircut, setHaircut] = useState(String(s.priceHaircutPct));
   const [manual, setManual] = useState<ManualRow[]>(Object.entries(s.manualPrices).map(([symbol, price]) => ({ symbol, price: String(price) })));
   const [lookback, setLookback] = useState(s.esppLookback);
   const [refund, setRefund] = useState(s.esppRefundOnLeave);
@@ -56,10 +53,6 @@ function SettingsBody({ settings: s, actions, runtime, onClose }: { settings: Se
     if (leave && !isIsoDate(leave)) errs.push("Leave date must be a valid date.");
     const el = parseNumber(election);
     if (el == null || el < 0 || el > 100) errs.push("Withholding election must be between 0 and 100.");
-    const g = parseNumber(growth);
-    if (g == null) errs.push("Annual growth must be a number.");
-    const h = parseNumber(haircut);
-    if (h == null || h < 0 || h > 100) errs.push("Haircut must be between 0 and 100.");
     const manualPrices: Record<string, number> = {};
     for (const r of manual) {
       if (!r.symbol.trim() && !r.price.trim()) continue;
@@ -74,9 +67,6 @@ function SettingsBody({ settings: s, actions, runtime, onClose }: { settings: Se
       leaveDate: leave || null,
       withholdElectionPct: el!,
       roundingRule: rounding,
-      priceMode: mode,
-      priceGrowthPctPerYear: g!,
-      priceHaircutPct: h!,
       manualPrices,
       defaultAccountId: accountId === NO_ACCOUNT ? null : accountId,
       esppLookback: lookback,
@@ -144,26 +134,6 @@ function SettingsBody({ settings: s, actions, runtime, onClose }: { settings: Se
                 ]}
                 onChange={setRounding}
               />
-            </div>
-          </section>
-
-          <section className="space-y-3" aria-labelledby="set-price">
-            <h3 id="set-price" className="text-sm font-semibold">
-              Future price assumption
-            </h3>
-            <div className="grid gap-3 sm:grid-cols-3">
-              <SelectField
-                label="Price mode"
-                value={mode}
-                options={[
-                  { value: "flat", label: "Flat (current price)" },
-                  { value: "growth", label: "Growth per year" },
-                  { value: "haircut", label: "Haircut on current price" },
-                ]}
-                onChange={setMode}
-              />
-              <Field label="Annual growth (%)" type="number" value={growth} onChange={setGrowth} />
-              <Field label="Haircut (%)" type="number" value={haircut} onChange={setHaircut} />
             </div>
           </section>
 

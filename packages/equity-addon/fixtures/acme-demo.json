@@ -23,9 +23,6 @@
     "leaveDate": "2027-09-30",
     "withholdElectionPct": 22,
     "roundingRule": "nearest",
-    "priceMode": "flat",
-    "priceGrowthPctPerYear": 0,
-    "priceHaircutPct": 0,
     "manualPrices": {
       "ACME": 45
     },

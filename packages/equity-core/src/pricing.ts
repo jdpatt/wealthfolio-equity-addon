@@ -1,5 +1,4 @@
-import { compareDates, daysBetween, isIsoDate, type ISODate } from "./dates.js";
-import { roundPrice, type PriceMode } from "./model.js";
+import { compareDates, isIsoDate, type ISODate } from "./dates.js";
 
 export interface Quote {
   date: ISODate;
@@ -47,32 +46,9 @@ export function resolveCurrentPrice(quotes: readonly Quote[], manualPrice?: numb
   return { price: null, source: "none", asOf: null };
 }
 
-export interface PriceAdjust {
-  priceMode: PriceMode;
-  priceGrowthPctPerYear: number;
-  priceHaircutPct: number;
-}
-
-/**
- * Projects `base` from `fromDate` to `toDate`. Never adjusts a non-future target.
- *  flat: base; growth: base * (1+g)^(days/365); haircut: base * (1-h).
- */
-export function projectPrice(base: number, adj: PriceAdjust, fromDate: ISODate, toDate: ISODate): number {
-  const days = daysBetween(fromDate, toDate);
-  if (days <= 0) return base;
-  switch (adj.priceMode) {
-    case "flat":
-      return base;
-    case "growth":
-      return roundPrice(base * Math.pow(1 + adj.priceGrowthPctPerYear / 100, days / 365));
-    case "haircut":
-      return roundPrice(base * (1 - adj.priceHaircutPct / 100));
-  }
-}
-
 export interface FmvResult {
   fmv: number | null;
-  source: "history" | "projected" | "manual" | "none";
+  source: "history" | "current" | "manual" | "none";
 }
 
 /** FMV for a vest: past/today -> closest close on or before the date; future -> current price adjusted. */
@@ -81,9 +57,8 @@ export function fmvForDate(args: {
   today: ISODate;
   quotes: readonly Quote[];
   manualPrice?: number | null;
-  adjust: PriceAdjust;
 }): FmvResult {
-  const { date, today, quotes, manualPrice, adjust } = args;
+  const { date, today, quotes, manualPrice } = args;
   if (date <= today) {
     const q = closeOnOrBefore(quotes, date);
     if (q) return { fmv: q.close, source: "history" };
@@ -91,5 +66,6 @@ export function fmvForDate(args: {
   }
   const cur = resolveCurrentPrice(quotes, manualPrice);
   if (cur.price === null) return { fmv: null, source: "none" };
-  return { fmv: projectPrice(cur.price, adjust, today, date), source: cur.source === "manual" ? "manual" : "projected" };
+  // A future date is valued at the current price; there is no price projection.
+  return { fmv: cur.price, source: cur.source === "manual" ? "manual" : "current" };
 }

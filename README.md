@@ -1,12 +1,73 @@
-# wealthfolio-equity
+# Equity Compensation for Wealthfolio
 
-Wealthfolio addon for equity compensation (RSU + ESPP).
+![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)
+![Wealthfolio 3.13+](https://img.shields.io/badge/Wealthfolio-%E2%89%A5%203.13-informational.svg)
 
-- `docs/scope/equity-plugin-scope.md`: scoping doc (sanitized; fictional issuer ACME)
-- `docs/decisions/equity.md`: binding design decisions after Phase 0
-- `docs/phase-0-results.md`: runtime evidence behind those decisions (Wealthfolio 3.13.1)
-- `docs/sdk-facts.md`: verified SDK/host facts for Wealthfolio 3.13.1
-- `packages/equity-core`: framework-free calc + storage model (no SDK)
-- `packages/equity-addon`: the addon (Phase 1, read-only)
+A Wealthfolio addon that tracks RSU awards and ESPP purchases, and forecasts what vests next.
 
-Never commit real award data, share counts, account ids or screenshots.
+<!-- screenshot: docs/screenshot-light.png (synthetic data only) -->
+
+- Overview: owned vs unvested shares (donut and breakdown), next vest, coming up, and a future-vesting chart.
+- Awards: vesting schedules per award, a month-grouped table, and a stepped chart of unvested shares or value.
+- ESPP: offerings and purchases with subscription price, purchase FMV, purchase price, amount paid and qualifying status.
+- Needs-input prompts for vests whose date has passed: record actuals, snooze 7 days, or skip. The sidebar shows "Equity (N)".
+- Withholding election (global, with a per-award override) and share rounding.
+- Manual prices for symbols you do not hold, and a leave date that drops later events.
+- JSON export and import with a preview.
+
+These are estimates for your own overview. They are not tax or financial advice.
+
+## Install
+
+1. Build the zip (see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)) or download `equity-comp.zip` from Releases once published.
+2. In Wealthfolio, open Settings, then Add-ons, and install from file.
+3. Review the permissions and approve. "Equity" appears in the sidebar.
+
+Needs Wealthfolio 3.13.0 or later.
+
+Installing a newer zip over the old one keeps your data. Uninstalling deletes it, so export first (⋮ > Settings > Data).
+
+## Using it
+
+Tabs: Overview, Awards, ESPP. "Add award" and "Add ESPP" are at the top right. Settings and Data are in the ⋮ menu.
+
+Settings: leave date, withholding election and rounding, manual prices, ESPP defaults, default account (stored only). Data: export, import with preview, repair index.
+
+## Privacy and permissions
+
+Everything is stored in Wealthfolio's per-addon storage on your machine. The addon makes no network requests.
+
+| Permission | Why |
+|---|---|
+| `accounts.getAll` | List accounts to find holdings of your employer stock, and to pick a default account (stored only). |
+| `portfolio.getHoldings` | Find the holding that matches an award or ESPP symbol, so its quotes can be used as the share price. |
+| `quotes.getHistory` | Read the price history of a held stock for vest-date FMV and the current price. |
+| `events.onSyncComplete` | Refresh share prices when Wealthfolio finishes a market data sync. |
+
+All calls are read-only. The addon never creates or changes Wealthfolio activities, accounts or goals. Forecast and unvested equity is never written to Wealthfolio, so your net worth is untouched. Logging real vests to Wealthfolio is planned, not shipped.
+
+## How the numbers are made
+
+- The current price is the newest quote of a held symbol, else your manual price.
+- Unvested and future shares are valued at today's price, as a broker's equity page does. There is no price forecast.
+- Withheld shares are rounded from your election percent; net shares are the rest.
+- ESPP purchase price is the discounted lower of subscription price and purchase FMV (with lookback).
+
+Full rules: [docs/MODEL.md](docs/MODEL.md).
+
+## Develop
+
+pnpm monorepo: `packages/equity-core` (calculations and storage, no SDK) and `packages/equity-addon` (the addon).
+
+```
+pnpm install
+pnpm test
+pnpm typecheck
+pnpm build
+```
+
+See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). Not affiliated with Wealthfolio.

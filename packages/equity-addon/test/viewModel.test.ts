@@ -451,6 +451,12 @@ describe("ESPP form", () => {
     const o = formToOffering(form(), null).value!;
     expect(formToOffering(offeringToForm(o), o).value).toEqual(o);
   });
+  it("keeps Wealthfolio links and the not-tracked flag when an offering is edited", () => {
+    const base = formToOffering(form(), null).value!;
+    const o: EsppOffering = { ...base, purchases: [{ ...base.purchases[0]!, status: "confirmed", activityIds: ["A1"], notTracked: true }] };
+    const edited = formToOffering({ ...offeringToForm(o), offeringFmv: "41" }, o).value!;
+    expect(edited.purchases[0]).toMatchObject({ activityIds: ["A1"], notTracked: true, price: 34 });
+  });
   it("validates", () => {
     const r = formToOffering({ ...form(), discountPct: "100", purchases: [{ id: "p", purchaseDate: "x", purchaseFmv: "", price: "", shares: "0", status: "forecast" }] }, null);
     expect(r.value).toBeUndefined();

@@ -174,6 +174,13 @@ describe("sales spill", () => {
     await repo.deleteSalesForActivity("act-a", "2026-02-01");
     expect((await repo.listSales()).map((s) => s.id)).toEqual(["sale-0003"]);
   });
+  it("upsertSales moves a sale whose date changed year instead of storing it twice", async () => {
+    const { repo } = repoOf();
+    await repo.upsertSales([sale(1, "2024-12-20")]);
+    await repo.upsertSales([sale(1, "2025-01-02")]);
+    expect((await repo.listSales()).map((s) => [s.id, s.sellDate])).toEqual([["sale-0001", "2025-01-02"]]);
+    expect(await repo.getSales(2024)).toEqual([]);
+  });
 });
 
 describe("interrupted writes + repairIndex", () => {

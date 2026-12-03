@@ -359,3 +359,59 @@ describe("notTracked", () => {
     expect(pendingGroups(lotsFromData(off.awards, off.offerings)).flatMap((g) => g.lots.map((l) => l.key))).toContain("rsu:a1");
   });
 });
+
+describe("review fixes", () => {
+  const award = (vests: VestEvent[]): Award => ({ id: "gx", symbol: "ACME", grantDate: "2023-01-01", totalShares: 1000, notes: "", vests });
+
+  it("opening position leaves out a same-day delivery of a later lot and activities linked to later lots", () => {
+    const lots = lotsFromData([award([vest("v1", "2024-01-10", 100, 10, 0), vest("v2", "2024-03-01", 20, 12, 0)])], []);
+    const acts = [act("OPEN", "TRANSFER_IN", "2024-03-01", 100, 10), act("DLV", "TRANSFER_IN", "2024-03-01", 20, 12)];
+    const [b] = beforeHistory(lots, acts);
+    expect(b!.opening.map((a) => a.id)).toEqual(["OPEN"]);
+    expect(b!.openingShares).toBe(100);
+    expect(settleBeforeHistory(b!, new Map([["rsu:v1", 100]]))).toMatchObject({ link: [{ lotKeys: ["rsu:v1"], activityId: "OPEN" }] });
+
+    const linkedLater = lotsFromData([award([vest("v1", "2024-01-10", 100, 10, 0), vest("v2", "2024-03-01", 20, 12, 0, { activityIds: ["DLV"] })])], []);
+    expect(beforeHistory(linkedLater, acts)[0]!.opening.map((a) => a.id)).toEqual(["OPEN"]);
+  });
+
+  it("not-tracked lots are not part of the before-history settlement", () => {
+    const lots = lotsFromData([award([vest("v1", "2024-01-10", 100, 10, 0, { notTracked: true }), vest("v2", "2024-02-10", 50, 10, 0)])], []);
+    const [b] = beforeHistory(lots, [act("OPEN", "TRANSFER_IN", "2024-03-01", 50, 10)]);
+    expect(b!.lots.map((l) => l.key)).toEqual(["rsu:v2"]);
+  });
+
+  it("settlement refuses fewer held shares than later sales already use", () => {
+    const lots = lotsFromData([award([vest("v1", "2024-01-10", 100, 10, 0)])], []);
+    const [b] = beforeHistory(lots, [act("OPEN", "TRANSFER_IN", "2024-03-01", 50, 10)]);
+    expect(settleBeforeHistory(b!, new Map([["rsu:v1", 50]]), new Map([["rsu:v1", 80]]))).toMatch(/80 shares mapped to later sales/);
+    const rows = lotSummary(lots, [{ id: "s", sourceType: "rsu", sourceId: "v1", sellDate: "2024-06-01", shares: 130, sellPrice: 20 }], () => 20, "2024-07-01");
+    expect(rows[0]!.oversold).toBe(30);
+  });
+
+  it("an ESPP lot note does not pick between offerings with the same purchase date and price", () => {
+    const mk = (oid: string, od: string, pid: string): EsppOffering => ({
+      id: oid,
+      symbol: "ACME",
+      offeringDate: od,
+      offeringFmv: 20,
+      discountPct: 15,
+      lookback: true,
+      purchases: [{ id: pid, purchaseDate: "2025-06-30", purchaseFmv: 10, price: 8.5, shares: 10, totalPaid: 85, qualifyingDate: "", status: "confirmed" }],
+    });
+    const lots = lotsFromData([], [mk("o1", "2023-07-01", "p1"), mk("o2", "2024-07-01", "p2")]);
+    const r = allocateFromNote(act("S", "SELL", "2026-07-15", 10, 30, "lot:ESPP:2025-06-30=10"), lots, heldByLot(lots, []));
+    expect(r).toMatchObject({ ok: false, reason: expect.stringMatching(/more than one offering/) });
+  });
+
+  it("lot note values: .5 is half a share, 0 and junk are refused", () => {
+    expect(parseLotNote("lot:RSU:2025-01-01=.5")).toEqual([{ type: "rsu", date: "2025-01-01", shares: 0.5 }]);
+    expect(parseLotNote("lot:RSU:2025-01-01=0")[0]!.badValue).toBe("0");
+    expect(parseLotNote("lot:RSU:2025-01-01=x1")[0]!.badValue).toBe("x1");
+    expect(parseLotNote("lot:RSU:2025-01-01=10,lot:ESPP:2025-02-01=5").map((t) => t.shares)).toEqual([10, 5]);
+    const lots = lotsFromData([award([vest("v1", "2025-01-01", 100, 10, 0)])], []);
+    const sell = (c: string) => allocateFromNote(act("S", "SELL", "2025-06-01", 40, 20, c), lots, heldByLot(lots, []));
+    expect(sell("lot:RSU:2025-01-01=.5")).toMatchObject({ ok: false });
+    expect(sell("lot:RSU:2025-01-01=abc")).toMatchObject({ ok: false, reason: expect.stringMatching(/not a share count/) });
+  });
+});

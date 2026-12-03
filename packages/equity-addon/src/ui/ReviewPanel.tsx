@@ -34,6 +34,8 @@ const KIND: Record<TodoItem["kind"], string> = {
   delivery: "Not in Wealthfolio",
   sale: "Sale",
   skipped: "Skipped",
+  "stale-link": "Changed in Wealthfolio",
+  "stale-sale": "Changed in Wealthfolio",
 };
 
 /** Amber banner while anything needs the owner; never dismissed, gone once the list is empty. */
@@ -214,24 +216,27 @@ function describe(t: TodoItem, sync: Sync, canLog: boolean): Described {
       const label = `The ${fmtDate(g.date)} ${g.type === "espp" ? "purchase" : "vest"}`;
       const keys = g.lots.map((l) => l.key);
       const notTracked: MenuAction = { label: "Don't track in Wealthfolio", onClick: () => sync.setNotTracked(keys, true, label) };
-      if (candidates && candidates.length > 0)
+      if (candidates && candidates.length > 0) {
+        // One click links only an exact match; anything else is a choice.
+        const exact = candidates.length === 1 && candidates[0]!.quantityMatch === "exact";
         return {
           what: `${kind} at ${fmtPrice(g.unitPrice)}`,
           detail: `Possible match: ${describeCandidate(candidates[0]!)}${candidates.length > 1 ? ` (+${candidates.length - 1} more)` : ""}`,
           shares: g.shares,
-          primary: { label: "Link", onClick: () => sync.linkGroup(g, candidates[0]!) },
+          primary: exact ? { label: "Link", onClick: () => sync.linkGroup(g, candidates[0]!) } : { label: "Choose match", onClick: () => sync.chooseLink(g) },
           menu: [
-            ...candidates.slice(1).map((c) => ({ label: `Link to ${describeCandidate(c)}`, onClick: () => sync.linkGroup(g, c) })),
+            ...(exact ? [] : candidates.map((c) => ({ label: `Link to ${describeCandidate(c)}`, onClick: () => sync.linkGroup(g, c) }))),
             ...(canLog ? [{ label: "Log anyway (adds a second activity)", onClick: () => sync.log([g]) }] : []),
             notTracked,
           ],
         };
+      }
       return {
         what: `${kind} at ${fmtPrice(g.unitPrice)}`,
         detail: candidates == null ? (canLog ? "Checking Wealthfolio..." : "Choose the equity account first") : "No match in Wealthfolio: log it as a transfer in",
         shares: g.shares,
         primary: { label: "Log", onClick: () => sync.log([g]), disabled: !canLog || candidates == null },
-        menu: [notTracked],
+        menu: [...(candidates != null ? [{ label: "Link to another activity...", onClick: () => sync.chooseLink(g) }] : []), notTracked],
       };
     }
     case "sale":
@@ -240,6 +245,24 @@ function describe(t: TodoItem, sync: Sync, canLog: boolean): Described {
         detail: t.reason,
         shares: t.activity.quantity,
         primary: { label: "Pick lots", onClick: () => sync.pickLots(t.activity) },
+        menu: [],
+      };
+    case "stale-link": {
+      const { lot, activityId } = t.stale;
+      return {
+        what: `${lot.type === "espp" ? "ESPP purchase" : "Vest"} is linked to an activity that is no longer in the equity account`,
+        detail: `Activity ${activityId}. It was deleted, or the equity account changed.`,
+        shares: lot.shares,
+        primary: { label: "Remove link", onClick: () => sync.dropLink(lot, activityId) },
+        menu: [],
+      };
+    }
+    case "stale-sale":
+      return {
+        what: "A mapped sale changed in Wealthfolio",
+        detail: t.stale.reason,
+        shares: t.stale.shares,
+        primary: { label: "Remove mapping", onClick: () => sync.unmapSale(t.stale.activityId, t.stale.sellDate) },
         menu: [],
       };
     case "skipped": {

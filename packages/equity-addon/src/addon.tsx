@@ -36,6 +36,8 @@ export const createEnable = (today: () => string = () => localToday()): AddonEna
   const boot = await runBoot(repo, today(), logErr);
   if (!boot.ok) ctx.api.toast.error(`Equity: could not read stored data. ${boot.error ?? ""}`.trim());
 
+  // One host listener fans out to whichever page instance is mounted.
+  const portfolioListeners = new Set<() => void>();
   const runtime: Runtime = {
     repo,
     today,
@@ -44,6 +46,10 @@ export const createEnable = (today: () => string = () => localToday()): AddonEna
     log,
     setAwaiting: setLabel,
     navigate: (route) => ctx.api.navigation.navigate(route),
+    onPortfolioUpdated(fn) {
+      portfolioListeners.add(fn);
+      return () => void portfolioListeners.delete(fn);
+    },
     async holdings(accountId) {
       const hs = await ctx.api.portfolio.getHoldings(accountId);
       return hs.flatMap((h) => (h.instrument?.symbol ? [{ symbol: h.instrument.symbol, quantity: Number(h.quantity) || 0 }] : []));
@@ -62,6 +68,18 @@ export const createEnable = (today: () => string = () => localToday()): AddonEna
   ctx.router.add({ id: ADDON_ID, path: ROUTE_PATH, title: "Equity", component: Page });
   if (boot.toast) ctx.api.toast.info(boot.toast);
 
+  // Re-read the equity account when the host finishes recalculating after activity changes.
+  let unlistenPortfolio: (() => void) | null = null;
+  ctx.api.events.portfolio
+    .onUpdateComplete(() => {
+      if (!disposed) for (const fn of portfolioListeners) fn();
+    })
+    .then((u) => {
+      if (disposed) u();
+      else unlistenPortfolio = u;
+    })
+    .catch((e) => logErr(`portfolio update listener not registered: ${String(e)}`));
+
   // Refresh prices when the host finishes a market data sync.
   let unlisten: (() => void) | null = null;
   ctx.api.events.market
@@ -78,6 +96,7 @@ export const createEnable = (today: () => string = () => localToday()): AddonEna
     disposed = true;
     try {
       unlisten?.();
+      unlistenPortfolio?.();
     } catch (e) {
       logErr(`unlisten failed: ${String(e)}`);
     }

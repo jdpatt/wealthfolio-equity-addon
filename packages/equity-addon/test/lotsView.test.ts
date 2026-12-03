@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AccountActivity, Award, EsppOffering, SaleEvent, VestEvent } from "equity-core";
-import { heldMismatches, loggable, lotsView, todoItems } from "../src/lotsView";
+import { activityRows, heldMismatches, loggable, lotsView, todoItems } from "../src/lotsView";
 
 // SYNTHETIC data (fictional issuer "ACME").
 const vest = (id: string, vestDate: string, status: VestEvent["status"], extra: Partial<VestEvent> = {}): VestEvent => ({
@@ -157,5 +157,27 @@ describe("0.4", () => {
     // With a delivery still pending for ACME, the difference is not raised separately.
     const pending = lotsView(data(), [act("w-0", "BUY", "2024-01-02", 1), act("w-2", "TRANSFER_IN", "2025-06-15", 70)], () => 100, "2026-01-01");
     expect(todoItems(pending, [], null, diff).some((t) => t.kind === "reconcile")).toBe(false);
+  });
+});
+
+describe("activityRows", () => {
+  it("lists vests and sales newest first, with gain, moves, hand entries and the Wealthfolio link", () => {
+    const sales: SaleEvent[] = [
+      { id: "s-1", sourceType: "rsu", sourceId: "a2", sellDate: "2025-12-01", shares: 20, sellPrice: 90, activityId: "sell-1" },
+      { id: "s-2", sourceType: "rsu", sourceId: "a2", sellDate: "2025-12-05", shares: 5, sellPrice: 0, kind: "moved", note: "to another broker" },
+    ];
+    const acts = [act("w-0", "BUY", "2024-01-02", 1), act("w-2", "TRANSFER_IN", "2025-06-15", 70), act("sell-1", "SELL", "2025-12-01", 20)];
+    const v = lotsView({ awards: AWARDS, offerings: [], sales }, acts, () => 100, "2026-01-01");
+    const rows = activityRows(v, { awards: AWARDS, offerings: [] }, acts);
+    expect(rows.map((r) => [r.date, r.kind, r.shares, r.price, r.gain, r.wealthfolio.state])).toEqual([
+      ["2025-12-05", "moved", 5, null, null, "by-hand"],
+      ["2025-12-01", "sale", 20, 90, (90 - 50) * 20, "linked"],
+      ["2025-06-15", "vest", 70, 50, null, "linked"],
+      ["2025-03-15", "vest", 70, 50, null, "none"],
+    ]);
+    expect(rows[0]!.note).toBe("to another broker");
+    expect(rows[1]!.source).toBe("RSU 2025-06-15");
+    expect(rows[2]!.source).toBe("Award g1");
+    expect(activityRows(v, { awards: AWARDS, offerings: [] }, null).at(-1)!.wealthfolio.state).toBe("unknown");
   });
 });

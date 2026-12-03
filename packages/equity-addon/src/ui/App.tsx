@@ -31,6 +31,7 @@ import { awardLabel, describeError, needsInput, type PricingCtx } from "../viewM
 import { AwardDialog } from "./AwardDialog";
 import { AwardsTab } from "./AwardsTab";
 import { EsppDialog } from "./EsppDialog";
+import { ActivityTab } from "./ActivityTab";
 import { EsppTab } from "./EsppTab";
 import { OverviewTab } from "./OverviewTab";
 import { Notice } from "./parts";
@@ -38,7 +39,7 @@ import { SettingsDialog } from "./SettingsDialog";
 import { useSync } from "./sync";
 import type { Actions, Data, Openers } from "./types";
 
-type TabId = "overview" | "awards" | "espp";
+type TabId = "overview" | "awards" | "espp" | "activity";
 const SUBTITLE = "RSU vests and ESPP purchases, estimated at the current share price";
 
 type Confirm = { kind: "award"; item: Award } | { kind: "offering"; item: EsppOffering } | null;
@@ -284,6 +285,7 @@ export function App({ runtime }: { runtime: Runtime }) {
               <TabsTrigger value="overview">Overview</TabsTrigger>
               <TabsTrigger value="awards">Awards</TabsTrigger>
               <TabsTrigger value="espp">ESPP</TabsTrigger>
+              <TabsTrigger value="activity">Activity</TabsTrigger>
             </TabsList>
             <TabsContent value="overview" className="pt-4">
               <OverviewTab data={data} prices={prices} pricing={pricing} today={today} actions={actions} runtime={runtime} open={open} sync={sync} />
@@ -293,6 +295,9 @@ export function App({ runtime }: { runtime: Runtime }) {
             </TabsContent>
             <TabsContent value="espp" className="pt-4">
               <EsppTab data={data} prices={prices} pricing={pricing} today={today} actions={actions} runtime={runtime} open={open} sync={sync} />
+            </TabsContent>
+            <TabsContent value="activity" className="pt-4">
+              <ActivityTab data={data} prices={prices} pricing={pricing} today={today} actions={actions} runtime={runtime} open={open} sync={sync} />
             </TabsContent>
           </Tabs>
         )}

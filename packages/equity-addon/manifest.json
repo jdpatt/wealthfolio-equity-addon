@@ -50,9 +50,10 @@
     {
       "category": "events",
       "functions": [
-        "onSyncComplete"
+        "onSyncComplete",
+        "onUpdateComplete"
       ],
-      "purpose": "Refresh share prices when Wealthfolio finishes a market data sync."
+      "purpose": "Refresh share prices when Wealthfolio finishes a market data sync, and re-read the equity account after its activities change."
     }
   ],
   "license": "MIT"

@@ -29,9 +29,9 @@ Installing a newer zip over the old one keeps your data. Uninstalling deletes it
 
 ## Using it
 
-Tabs: Overview, Awards, ESPP. "Add award" and "Add ESPP" are at the top right. Settings, Data, "Review Wealthfolio items" and a link to your equity account are in the ⋮ menu.
+Tabs: Overview, Awards, ESPP, Activity. "Add award" and "Add ESPP" are at the top right. Settings, Data, "Review Wealthfolio items" and a link to your equity account are in the ⋮ menu.
 
-When something needs you, the Overview shows an amber banner. Review opens one list: vests to record, received shares not yet in Wealthfolio (link to an existing activity or log a transfer in), past ESPP purchases to record, sales and transfers out to map to the vests or purchases they came from, skipped items, and any difference between the shares tracked here and Wealthfolio's holding in the equity account. Each row has one main button and a ⋮ menu (snooze, skip, don't track, keep skipped). A vest or purchase's own ⋮ menu can also record a sale or move that Wealthfolio has no activity for. The Awards tab lists vested shares and the ESPP tab lists purchases, each with shares held, sale dates, gain and whether Wealthfolio has them.
+When something needs you, the Overview shows an amber banner. Review opens one list: vests to record, received shares not yet in Wealthfolio (link to an existing activity or log a transfer in), past ESPP purchases to record, sales and transfers out to map to the vests or purchases they came from, skipped items, and any difference between the shares tracked here and Wealthfolio's holding in the equity account. Each row has one main button and a ⋮ menu (snooze, skip, don't track, keep skipped). A vest or purchase's own ⋮ menu can also record a sale or move that Wealthfolio has no activity for. The Awards tab lists vested shares and the ESPP tab lists purchases, each with shares held, sale dates, gain and whether Wealthfolio has them. Activity lists everything received, sold and moved out, newest first, with the Wealthfolio activity each one is linked to; filter by type or symbol.
 
 Settings: leave date, withholding election and rounding, manual prices, ESPP defaults, equity account (where your shares arrive; an active account in transactions mode) and how many days around a vest or purchase to look for its deposit. Data: export, import with preview, repair index.
 
@@ -48,6 +48,7 @@ Everything is stored in Wealthfolio's per-addon storage on your machine. The add
 | `activities.checkImport`, `activities.import` | Log: add a transfer in for shares you received, only when you click Log and confirm. |
 | `activities.update` | Optional: add a lot note (`lot:RSU:2026-03-15=40`) to a sale's comment when you pick its lots. Off by default. |
 | `events.onSyncComplete` | Refresh share prices when Wealthfolio finishes a market data sync. |
+| `events.onUpdateComplete` | Re-read the equity account after its activities change, so the review list is current. |
 
 Writes happen only when you click: Log adds a transfer in of shares you actually received (net of tax withholding for RSUs), and the optional lot note changes only that sale's comment. Linking, mapping sales, "don't track" and everything else change only the addon's own storage. Forecast and unvested equity is never written to Wealthfolio, so your net worth does not include it.
 

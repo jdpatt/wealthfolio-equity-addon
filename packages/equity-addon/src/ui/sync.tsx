@@ -185,7 +185,9 @@ export function useSync(p: {
 
   useEffect(() => {
     void read();
-  }, [read]);
+    // Activities added, edited or deleted elsewhere in Wealthfolio show up without "Check again".
+    return runtime.onPortfolioUpdated(() => void read());
+  }, [read, runtime]);
 
   const activities = useMemo(() => host?.map(toAccountActivity) ?? null, [host]);
   const pricing = p.pricing;

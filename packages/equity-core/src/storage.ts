@@ -215,8 +215,7 @@ export class EquityRepository {
 
   // ---------------------------------------------------------- settings
   async getSettings(): Promise<Settings> {
-    const s = await this.getJson<Partial<Settings>>(Keys.settings);
-    return { ...DEFAULT_SETTINGS, ...(s ?? {}) };
+    return normalizeSettings(await this.getJson<unknown>(Keys.settings));
   }
   async saveSettings(settings: Settings): Promise<void> {
     await this.putJson(Keys.settings, settings);
@@ -471,7 +470,7 @@ export class EquityRepository {
     for (const p of chunkPlans) {
       for (let n = 0; n < p.chunks.length; n++) await this.putJson(Keys.sales(p.year, n), { year: p.year, sales: p.chunks[n] });
     }
-    if (bundle.settings) await this.putJson(Keys.settings, bundle.settings);
+    if (bundle.settings) await this.putJson(Keys.settings, normalizeSettings(bundle.settings));
 
     const stamp = this.now();
     const next: EquityIndex = mode === "merge" ? { ...old, modified: { ...old.modified } } : emptyIndex();
@@ -504,4 +503,13 @@ export class EquityRepository {
       throw e;
     }
   }
+}
+
+/**
+ * Defaults filled in, and only known keys kept, so fields dropped from Settings (e.g. taxRates and esppRates,
+ * which moved to the tax addon) disappear from stored data and old exports on the next read or import.
+ */
+export function normalizeSettings(raw: unknown): Settings {
+  const known = raw && typeof raw === "object" ? Object.entries(raw).filter(([k]) => Object.hasOwn(DEFAULT_SETTINGS, k)) : [];
+  return { ...DEFAULT_SETTINGS, ...Object.fromEntries(known) } as Settings;
 }

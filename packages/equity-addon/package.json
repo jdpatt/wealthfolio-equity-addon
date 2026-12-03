@@ -1,6 +1,6 @@
 {
   "name": "equity-addon",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -15,9 +15,13 @@
     "@types/react": "19.2.14",
     "@vitejs/plugin-react": "5.2.0",
     "@wealthfolio/addon-sdk": "3.13.1",
+    "@wealthfolio/ui": "3.13.1",
     "fflate": "0.8.2",
+    "i18next": "^25.10.10",
     "react": "19.2.4",
     "react-dom": "19.2.4",
+    "react-i18next": "^16.6.6",
+    "recharts": "^3.11.3",
     "typescript": "5.9.3",
     "vite": "7.3.0",
     "vitest": "^2.1.0"

@@ -4,13 +4,13 @@
  */
 import {
   addDays,
+  daysBetween,
   EquityStorageError,
   EXPORT_FORMAT,
   esppPurchasePrice,
   esppQualifyingDate,
   filterByLeaveDate,
   filterPurchasesByLeaveDate,
-  filterVestsByLeaveDate,
   fmvForDate,
   forecastVest,
   forecastVestEvent,
@@ -222,132 +222,328 @@ export const snoozeVest = (v: VestEvent, today: ISODate): VestEvent => ({ ...v, 
 export const sidebarLabel = (n: number): string => (n > 0 ? `Equity (${n})` : "Equity");
 export const toastMessage = (n: number): string => (n === 1 ? "1 equity vest needs your input" : `${n} equity vests need your input`);
 
-// ------------------------------------------------------------------ overview
-export interface Totals {
-  count: number;
-  gross: number;
-  withheldShares: number;
-  netShares: number;
-  netCash: number;
+// ------------------------------------------------------------------ equity position (Overview)
+/** Human-facing award id: the optional award number, else the internal id. */
+export const awardLabel = (a: Pick<Award, "id" | "awardNumber">): string => a.awardNumber?.trim() || a.id;
+
+export interface UnvestedRow {
+  key: string;
+  award: Award;
+  vest: VestEvent;
+  vestDate: ISODate;
+  /** Gross forecast shares (before tax withholding). */
+  shares: number;
+  /** shares x current price; null when no price exists. */
+  value: number | null;
+  symbol: string;
+  grantDate: ISODate;
+  awardId: string;
 }
 
-export interface UpcomingView {
-  rows: VestRow[];
-  windowEnd: ISODate;
-  totals: Totals;
+export interface UnvestedView {
+  rows: UnvestedRow[];
+  /** Forecast vests dated after the leave date (hidden everywhere). */
   excludedCount: number;
 }
 
-export function upcoming(awards: readonly Award[], ctx: PricingCtx, months = 12): UpcomingView {
-  const rows: VestRow[] = [];
+/** Forecast vests, minus those after the leave date, sorted by date. Valued at the CURRENT price. */
+export function unvestedRows(awards: readonly Award[], ctx: PricingCtx): UnvestedView {
+  const all: UnvestedRow[] = [];
   for (const award of awards) {
-    for (const vest of award.vests) if (vest.status === "forecast" && vest.vestDate >= ctx.today) rows.push(vestRow(award, vest, ctx));
-  }
-  rows.sort((a, b) => (a.vest.vestDate < b.vest.vestDate ? -1 : a.vest.vestDate > b.vest.vestDate ? 1 : a.award.id < b.award.id ? -1 : 1));
-  const windowEnd = addMonths(ctx.today, months);
-  const inWindow = rows.filter((r) => r.vest.vestDate <= windowEnd);
-  const { included, excludedCount } = filterByLeaveDate(inWindow, (r) => r.vest.vestDate, ctx.settings.leaveDate);
-  const totals: Totals = { count: included.length, gross: 0, withheldShares: 0, netShares: 0, netCash: 0 };
-  for (const r of included) {
-    totals.gross += r.value ?? 0;
-    totals.withheldShares += r.withheld;
-    totals.netShares += r.netShares;
-    totals.netCash += r.netCash ?? 0;
-  }
-  totals.gross = roundMoney(totals.gross);
-  totals.netCash = roundMoney(totals.netCash);
-  return { rows, windowEnd, totals, excludedCount };
-}
-
-// ------------------------------------------------------------------ what-if series
-export interface YearRow {
-  year: number;
-  rsuCount: number;
-  rsuGross: number;
-  rsuNetShares: number;
-  rsuNetCash: number;
-  esppCount: number;
-  esppShares: number;
-  esppIncome: number; // (fmv - price) x shares at the purchase date; a rough ordinary-income proxy
-  esppCost: number;
-  totalIncome: number;
-}
-
-export interface SeriesView {
-  years: YearRow[];
-  excludedCount: number;
-  totalIncome: number;
-  /** RSU net cash plus ESPP income, a rough "value you keep" figure used for the goal gap. */
-  totalNetValue: number;
-}
-
-export function yearlySeries(awards: readonly Award[], offerings: readonly EsppOffering[], ctx: PricingCtx): SeriesView {
-  const byYear = new Map<number, YearRow>();
-  const rowFor = (year: number): YearRow => {
-    let r = byYear.get(year);
-    if (!r) {
-      r = { year, rsuCount: 0, rsuGross: 0, rsuNetShares: 0, rsuNetCash: 0, esppCount: 0, esppShares: 0, esppIncome: 0, esppCost: 0, totalIncome: 0 };
-      byYear.set(year, r);
+    const price = currentPriceFor(award.symbol, ctx);
+    for (const vest of award.vests) {
+      if (vest.status !== "forecast") continue;
+      all.push({
+        key: `${award.id}:${vest.id}`,
+        award,
+        vest,
+        vestDate: vest.vestDate,
+        shares: vest.shares,
+        value: price == null ? null : roundMoney(vest.shares * price),
+        symbol: award.symbol,
+        grantDate: award.grantDate,
+        awardId: awardLabel(award),
+      });
     }
-    return r;
+  }
+  all.sort((a, b) => (a.vestDate < b.vestDate ? -1 : a.vestDate > b.vestDate ? 1 : a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const { included, excludedCount } = filterByLeaveDate(all, (r) => r.vestDate, ctx.settings.leaveDate);
+  return { rows: included, excludedCount };
+}
+
+export interface PositionLine {
+  shares: number;
+  /** null when at least one symbol has no price (a sum would understate). */
+  value: number | null;
+}
+
+export interface EquityPosition {
+  esppOwned: PositionLine;
+  rsuOwned: PositionLine;
+  owned: PositionLine;
+  unvested: PositionLine;
+  total: PositionLine;
+  /** Current price per symbol that appears in the position (null = unknown). */
+  prices: { symbol: string; price: number | null }[];
+  excludedAfterLeave: number;
+  /** Vests whose date has passed but are not recorded yet (counted nowhere). */
+  awaitingCount: number;
+}
+
+const sumLine = (parts: PositionLine[]): PositionLine => ({
+  shares: roundTo(
+    parts.reduce((a, p) => a + p.shares, 0),
+    4,
+  ),
+  value: parts.some((p) => p.value == null)
+    ? null
+    : roundMoney(parts.reduce((a, p) => a + (p.value ?? 0), 0)),
+});
+
+/**
+ * Owned = confirmed-vest net shares (delivered, after withholding) + confirmed ESPP purchase shares.
+ * Unvested = forecast vests on or before the leave date (gross shares). Both are valued at the current price.
+ */
+export function equityPosition(awards: readonly Award[], offerings: readonly EsppOffering[], ctx: PricingCtx): EquityPosition {
+  type Slot = { espp: number; rsu: number; unvested: number };
+  const bySymbol = new Map<string, Slot>();
+  const slot = (sym: string): Slot => {
+    let x = bySymbol.get(sym);
+    if (!x) {
+      x = { espp: 0, rsu: 0, unvested: 0 };
+      bySymbol.set(sym, x);
+    }
+    return x;
   };
-  let excludedCount = 0;
-  const leave = ctx.settings.leaveDate;
+  let awaitingCount = 0;
+  for (const a of awards) {
+    for (const v of a.vests) {
+      if (v.status === "confirmed") slot(a.symbol).rsu += vestShares(v) - vestSharesWithheld(v);
+      else if (v.status === "awaiting-confirmation") awaitingCount++;
+    }
+  }
+  for (const o of offerings) for (const p of o.purchases) if (p.status === "confirmed") slot(o.symbol).espp += p.shares;
+  const uv = unvestedRows(awards, ctx);
+  for (const r of uv.rows) slot(r.symbol).unvested += r.shares;
 
-  for (const award of awards) {
-    const future = award.vests.filter((v) => v.status === "forecast" && v.vestDate >= ctx.today);
-    const f = filterVestsByLeaveDate(future, leave);
-    excludedCount += f.excludedCount;
-    for (const v of f.included) {
-      const r = vestRow(award, v, ctx);
-      const y = rowFor(Number(v.vestDate.slice(0, 4)));
-      y.rsuCount++;
-      y.rsuGross += r.value ?? 0;
-      y.rsuNetShares += r.netShares;
-      y.rsuNetCash += r.netCash ?? 0;
+  const line = (pick: (x: Slot) => number): PositionLine => {
+    const parts: PositionLine[] = [];
+    for (const [sym, x] of bySymbol) {
+      const shares = pick(x);
+      const price = currentPriceFor(sym, ctx);
+      parts.push({ shares, value: shares === 0 ? 0 : price == null ? null : roundMoney(shares * price) });
     }
-  }
-  for (const o of offerings) {
-    const future = o.purchases.filter((p) => p.status === "forecast" && p.purchaseDate >= ctx.today);
-    const f = filterPurchasesByLeaveDate(future, leave);
-    excludedCount += f.excludedCount;
-    for (const p of f.included) {
-      const fmv = fmvFor(o.symbol, p.purchaseDate, ctx).fmv;
-      const y = rowFor(Number(p.purchaseDate.slice(0, 4)));
-      y.esppCount++;
-      y.esppShares += p.shares;
-      y.esppCost += p.totalPaid;
-      y.esppIncome += fmv == null ? 0 : Math.max(0, (fmv - p.price) * p.shares);
-    }
-  }
-  const years = [...byYear.values()].sort((a, b) => a.year - b.year);
-  let totalIncome = 0;
-  let totalNetValue = 0;
-  for (const y of years) {
-    y.rsuGross = roundMoney(y.rsuGross);
-    y.rsuNetCash = roundMoney(y.rsuNetCash);
-    y.esppIncome = roundMoney(y.esppIncome);
-    y.esppCost = roundMoney(y.esppCost);
-    y.totalIncome = roundMoney(y.rsuGross + y.esppIncome);
-    totalIncome += y.totalIncome;
-    totalNetValue += y.rsuNetCash + y.esppIncome;
-  }
-  return { years, excludedCount, totalIncome: roundMoney(totalIncome), totalNetValue: roundMoney(totalNetValue) };
+    return sumLine(parts);
+  };
+  const esppOwned = line((x) => x.espp);
+  const rsuOwned = line((x) => x.rsu);
+  const unvested = line((x) => x.unvested);
+  const owned = sumLine([esppOwned, rsuOwned]);
+  return {
+    esppOwned,
+    rsuOwned,
+    owned,
+    unvested,
+    total: sumLine([owned, unvested]),
+    prices: [...bySymbol.keys()].sort().map((symbol) => ({ symbol, price: currentPriceFor(symbol, ctx) })),
+    excludedAfterLeave: uv.excludedCount,
+    awaitingCount,
+  };
 }
 
-export interface GoalLite {
-  id: string;
-  title: string;
-  targetAmount: number | null;
+export interface NextVest {
+  date: ISODate;
+  totalShares: number;
+  /** null when any award on that date has no price. */
+  totalValue: number | null;
+  daysAway: number;
+  lines: { awardId: string; symbol: string; shares: number; value: number | null }[];
+}
+
+/** The earliest upcoming forecast vest date (leave date applied), summed across the awards vesting that day. */
+export function nextVest(awards: readonly Award[], ctx: PricingCtx): NextVest | null {
+  const { rows } = unvestedRows(awards, ctx);
+  const first = rows.find((r) => r.vestDate >= ctx.today);
+  if (!first) return null;
+  const byAward = new Map<string, NextVest["lines"][number]>();
+  for (const r of rows.filter((x) => x.vestDate === first.vestDate)) {
+    const cur = byAward.get(r.award.id);
+    if (cur) {
+      cur.shares = roundTo(cur.shares + r.shares, 4);
+      cur.value = cur.value == null || r.value == null ? null : roundMoney(cur.value + r.value);
+    } else byAward.set(r.award.id, { awardId: r.awardId, symbol: r.symbol, shares: r.shares, value: r.value });
+  }
+  const lines = [...byAward.values()];
+  return {
+    date: first.vestDate,
+    totalShares: roundTo(
+      lines.reduce((a, l) => a + l.shares, 0),
+      4,
+    ),
+    totalValue: lines.some((l) => l.value == null) ? null : roundMoney(lines.reduce((a, l) => a + (l.value ?? 0), 0)),
+    daysAway: daysBetween(ctx.today, first.vestDate),
+    lines,
+  };
+}
+
+export type UpcomingKind = "vest" | "purchase" | "qualifies";
+
+export interface UpcomingEvent {
+  key: string;
+  kind: UpcomingKind;
+  date: ISODate;
+  daysAway: number;
+  symbol: string;
+  /** Award ID for vests, offering date for ESPP. */
+  ref: string;
+  shares: number;
+  /** Current-price value; null when no price. */
+  value: number | null;
+}
+
+/**
+ * Dated events after the Next vest card, soonest first (leave date applied): later RSU vests, expected ESPP
+ * purchases, and qualifying dates of ESPP purchases already made. Vests on the next-vest date are left out
+ * because that card shows them.
+ */
+export function upcomingEvents(awards: readonly Award[], offerings: readonly EsppOffering[], ctx: PricingCtx, limit = 6): UpcomingEvent[] {
+  const next = nextVest(awards, ctx);
+  const events: UpcomingEvent[] = [];
+  for (const r of unvestedRows(awards, ctx).rows) {
+    if (r.vestDate < ctx.today || r.vestDate === next?.date) continue;
+    events.push({ key: `v:${r.key}`, kind: "vest", date: r.vestDate, daysAway: 0, symbol: r.symbol, ref: r.awardId, shares: r.shares, value: r.value });
+  }
+  for (const r of esppRows(offerings, ctx).rows) {
+    const base = { symbol: r.offering.symbol, ref: r.offering.offeringDate, shares: r.purchase.shares, value: r.currentValue, daysAway: 0 };
+    if (r.purchase.status === "forecast") {
+      if (r.purchase.purchaseDate >= ctx.today) events.push({ ...base, key: `p:${r.key}`, kind: "purchase", date: r.purchase.purchaseDate });
+    } else if (r.qualifyingDate >= ctx.today) events.push({ ...base, key: `q:${r.key}`, kind: "qualifies", date: r.qualifyingDate });
+  }
+  events.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.key < b.key ? -1 : 1));
+  return events.slice(0, limit).map((e) => ({ ...e, daysAway: daysBetween(ctx.today, e.date) }));
+}
+
+// ------------------------------------------------------------------ awards: vesting table and chart
+export interface MonthGroup {
+  /** YYYY-MM */
+  key: string;
+  rows: UnvestedRow[];
+  shares: number;
+  /** null when any row in the month has no price. */
+  value: number | null;
+}
+
+/** Groups date-sorted rows by calendar month with a subtotal each. Input order is preserved. */
+export function groupByMonth(rows: readonly UnvestedRow[]): MonthGroup[] {
+  const groups: MonthGroup[] = [];
+  for (const r of rows) {
+    const key = r.vestDate.slice(0, 7);
+    let g = groups.find((x) => x.key === key);
+    if (!g) {
+      g = { key, rows: [], shares: 0, value: 0 };
+      groups.push(g);
+    }
+    g.rows.push(r);
+    g.shares = roundTo(g.shares + r.shares, 4);
+    g.value = g.value == null || r.value == null ? null : roundMoney(g.value + r.value);
+  }
+  return groups;
+}
+
+export type ChartRange = "3M" | "6M" | "1Y" | "2Y" | "3Y" | "All";
+export const CHART_RANGES: readonly ChartRange[] = ["3M", "6M", "1Y", "2Y", "3Y", "All"];
+const RANGE_MONTHS: Record<Exclude<ChartRange, "All">, number> = { "3M": 3, "6M": 6, "1Y": 12, "2Y": 24, "3Y": 36 };
+
+export interface ChartPoint {
+  date: ISODate;
+  /** Cumulative unvested shares vesting on or before `date`. */
+  shares: number;
+  /** Cumulative value at the current price (unpriced vests count as 0). */
+  value: number;
+}
+
+/**
+ * Stepped cumulative series of unvested quantity: 0 on `today`, a step up on each vest date inside the range, and a
+ * final point on the range end so the last step is drawn. "All" ends on the last vest date.
+ */
+export function cumulativeSeries(rows: readonly UnvestedRow[], range: ChartRange, today: ISODate): ChartPoint[] {
+  const end = range === "All" ? null : addMonths(today, RANGE_MONTHS[range]);
+  const inRange = rows.filter((r) => r.vestDate >= today && (end == null || r.vestDate <= end));
+  const pts: ChartPoint[] = [{ date: today, shares: 0, value: 0 }];
+  let shares = 0;
+  let value = 0;
+  for (const r of inRange) {
+    shares = roundTo(shares + r.shares, 4);
+    value = roundMoney(value + (r.value ?? 0));
+    const last = pts[pts.length - 1]!;
+    if (last.date === r.vestDate) {
+      last.shares = shares;
+      last.value = value;
+    } else pts.push({ date: r.vestDate, shares, value });
+  }
+  const last = pts[pts.length - 1]!;
+  const endDate = end ?? last.date;
+  if (endDate > last.date) pts.push({ date: endDate, shares: last.shares, value: last.value });
+  return pts;
+}
+
+// ------------------------------------------------------------------ ESPP table
+export interface EsppStatus {
+  qualified: boolean;
+  /** Days until the qualifying date (0 once qualified). */
+  daysLeft: number;
+  label: string;
+}
+
+/** A purchase qualifies on and after its qualifying date (equity-core: compare with >=). */
+export function esppStatus(qualifyingDate: ISODate, today: ISODate): EsppStatus {
+  if (today >= qualifyingDate) return { qualified: true, daysLeft: 0, label: "Qualified" };
+  const daysLeft = daysBetween(today, qualifyingDate);
+  return { qualified: false, daysLeft, label: `Not yet (${daysLeft} ${daysLeft === 1 ? "day" : "days"})` };
+}
+
+export interface EsppRow {
+  key: string;
+  offering: EsppOffering;
+  purchase: EsppPurchase;
+  currentPrice: number | null;
   currentValue: number | null;
-  currency: string | null;
-  targetDate: string | null;
+  /** currentValue - totalPaid; null when no price. */
+  gain: number | null;
+  qualifyingDate: ISODate;
+  status: EsppStatus;
 }
 
-/** target - current, floored at zero; null when either side is unknown. */
-export function goalGap(goal: Pick<GoalLite, "targetAmount" | "currentValue">): number | null {
-  if (goal.targetAmount == null || goal.currentValue == null) return null;
-  return roundMoney(Math.max(0, goal.targetAmount - goal.currentValue));
+/** Non-skipped purchases (forecast ones after the leave date are dropped), newest purchase first. */
+export function esppRows(offerings: readonly EsppOffering[], ctx: PricingCtx): { rows: EsppRow[]; excludedCount: number } {
+  const rows: EsppRow[] = [];
+  let excludedCount = 0;
+  for (const o of offerings) {
+    const price = currentPriceFor(o.symbol, ctx);
+    const keep = filterPurchasesByLeaveDate(
+      o.purchases.filter((p) => p.status === "forecast"),
+      ctx.settings.leaveDate,
+    );
+    excludedCount += keep.excludedCount;
+    const kept = new Set(keep.included.map((p) => p.id));
+    for (const p of o.purchases) {
+      if (p.status === "skipped" || (p.status === "forecast" && !kept.has(p.id))) continue;
+      const qd = esppQualifyingDate(o.offeringDate, p.purchaseDate);
+      const currentValue = price == null ? null : roundMoney(p.shares * price);
+      rows.push({
+        key: `${o.id}:${p.id}`,
+        offering: o,
+        purchase: p,
+        currentPrice: price,
+        currentValue,
+        gain: currentValue == null ? null : roundMoney(currentValue - p.totalPaid),
+        qualifyingDate: qd,
+        status: esppStatus(qd, ctx.today),
+      });
+    }
+  }
+  rows.sort((a, b) => (a.purchase.purchaseDate < b.purchase.purchaseDate ? 1 : a.purchase.purchaseDate > b.purchase.purchaseDate ? -1 : 0));
+  return { rows, excludedCount };
 }
 
 // ------------------------------------------------------------------ award form
@@ -358,6 +554,8 @@ export interface AwardFormRow {
 }
 export interface AwardForm {
   id: string | null;
+  /** Optional human-facing award number ("Award ID"). */
+  awardNumber: string;
   symbol: string;
   grantDate: string;
   totalShares: string;
@@ -367,11 +565,12 @@ export interface AwardForm {
   rows: AwardFormRow[];
 }
 
-export const emptyAwardForm = (): AwardForm => ({ id: null, symbol: "", grantDate: "", totalShares: "", notes: "", election: "", rows: [] });
+export const emptyAwardForm = (): AwardForm => ({ id: null, awardNumber: "", symbol: "", grantDate: "", totalShares: "", notes: "", election: "", rows: [] });
 
 export function awardToForm(a: Award): AwardForm {
   return {
     id: a.id,
+    awardNumber: a.awardNumber ?? "",
     symbol: a.symbol,
     grantDate: a.grantDate,
     totalShares: String(a.totalShares),
@@ -431,6 +630,8 @@ export function formToAward(form: AwardForm, existing: Award | null, ctx: Pricin
     vests: scanVests(vests, ctx.today).sort((a, b) => (a.vestDate < b.vestDate ? -1 : a.vestDate > b.vestDate ? 1 : 0)),
   };
   if (election !== undefined) award.withholdElectionPct = election;
+  const number = form.awardNumber.trim();
+  if (number) award.awardNumber = number;
   return { value: award, errors };
 }
 
@@ -506,7 +707,7 @@ export function formToOffering(form: EsppForm, existing: EsppOffering | null, id
   if (!symbol) errors.push("Symbol is required.");
   if (!isIsoDate(form.offeringDate)) errors.push("Offering date must be a valid date.");
   const offeringFmv = parseNumber(form.offeringFmv);
-  if (offeringFmv == null || offeringFmv < 0) errors.push("Offering FMV must be zero or more.");
+  if (offeringFmv == null || offeringFmv < 0) errors.push("Subscription price must be zero or more.");
   const discount = parseNumber(form.discountPct);
   if (discount == null || discount < 0 || discount >= 100) errors.push("Discount must be from 0 to under 100.");
   const purchases: EsppPurchase[] = [];

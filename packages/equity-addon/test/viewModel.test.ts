@@ -1,8 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SETTINGS, EquityRepository, ValueTooLargeError, confirmVest, type Award, type EsppOffering, type Settings } from "equity-core";
+import { DEFAULT_SETTINGS, EquityRepository, ValueTooLargeError, confirmVest, type Award, type EsppOffering, type Settings, type VestEvent } from "equity-core";
 import {
   addMonths,
+  awardLabel,
   awardToForm,
+  cumulativeSeries,
+  equityPosition,
+  esppRows,
+  esppStatus,
+  groupByMonth,
+  nextVest,
+  upcomingEvents,
+  unvestedRows,
+  vestRow,
   computePurchasePrice,
   describeError,
   emptyAwardForm,
@@ -10,7 +20,6 @@ import {
   formToAward,
   formToOffering,
   generateSchedule,
-  goalGap,
   localToday,
   needsInput,
   offeringToForm,
@@ -18,8 +27,6 @@ import {
   previewImport,
   scheduleDifference,
   snoozeVest,
-  upcoming,
-  yearlySeries,
   type PricingCtx,
 } from "../src/viewModel";
 import type { PriceMap } from "../src/prices";
@@ -109,6 +116,13 @@ describe("award form", () => {
     expect(a.vests[1]!.status).toBe("forecast");
   });
 
+  it("keeps an optional award number through the form and omits it when blank", () => {
+    const withNumber = formToAward({ ...base(), awardNumber: " A-1001 ", rows: [] }, null, ctx(), (p) => `${p}-id`).value!;
+    expect(withNumber.awardNumber).toBe("A-1001");
+    expect(awardToForm(withNumber).awardNumber).toBe("A-1001");
+    expect("awardNumber" in formToAward({ ...base(), rows: [] }, null, ctx()).value!).toBe(false);
+  });
+
   it("validates fields", () => {
     const r = formToAward({ ...emptyAwardForm(), election: "200", rows: [{ id: "v", vestDate: "bad", shares: "-1" }] }, null, ctx());
     expect(r.value).toBeUndefined();
@@ -165,111 +179,238 @@ describe("snooze and needs-input", () => {
   });
 });
 
-describe("upcoming and leave-date totals", () => {
-  const mk = (id: string, d: string, status: Award["vests"][number]["status"] = "forecast"): Award["vests"][number] => ({
-    id,
-    vestDate: d,
-    shares: 100,
-    status,
-    estFmv: 1,
-    estSharesWithheld: 22,
-    estNetShares: 78,
-    activityIds: [],
-  });
-  const award: Award = {
-    id: "a",
-    symbol: "ACME",
-    grantDate: "2025-01-01",
-    totalShares: 600,
-    notes: "",
-    vests: [mk("p", "2026-11-01", "awaiting-confirmation"), mk("a", "2027-03-01"), mk("b", "2027-09-01"), mk("c", "2028-03-01")],
-  };
+// ---------------------------------------------------------------- synthetic equity data (ACME is made up)
+const mkVest = (id: string, d: string, shares = 100, status: VestEvent["status"] = "forecast"): VestEvent => ({
+  id,
+  vestDate: d,
+  shares,
+  status,
+  estFmv: 1,
+  estSharesWithheld: 22,
+  estNetShares: shares - 22,
+  activityIds: [],
+});
+const mkAward = (over: Partial<Award> & Pick<Award, "id" | "vests">): Award => ({
+  symbol: "ACME",
+  grantDate: "2025-01-01",
+  totalShares: 600,
+  notes: "",
+  ...over,
+});
+const confirmed = (id: string, d: string, shares: number, withheld: number): VestEvent => confirmVest(mkVest(id, d, shares, "awaiting-confirmation"), { shares, fmv: 40, sharesWithheld: withheld });
 
-  it("lists only future forecast vests, computes FMV by projection and totals the next 12 months", () => {
-    const v = upcoming([award], ctx());
-    expect(v.rows.map((r) => r.vest.id)).toEqual(["a", "b", "c"]);
-    expect(v.windowEnd).toBe("2027-12-02");
-    expect(v.rows[0]).toMatchObject({ fmv: 44, shares: 100, value: 4400, withheld: 22, netShares: 78, netCash: 3432 });
-    expect(v.totals).toEqual({ count: 2, gross: 8800, withheldShares: 44, netShares: 156, netCash: 6864 });
+const awardA = mkAward({
+  id: "acme-g1",
+  awardNumber: "A-1001",
+  vests: [confirmed("c1", "2026-03-01", 100, 22), mkVest("p", "2026-11-01", 100, "awaiting-confirmation"), mkVest("a", "2027-03-01"), mkVest("b", "2027-03-15", 50), mkVest("c", "2027-09-01"), mkVest("d", "2028-03-01")],
+});
+const awardB = mkAward({ id: "acme-g2", grantDate: "2025-06-01", totalShares: 80, vests: [mkVest("e", "2027-03-01", 30), mkVest("f", "2029-03-01", 50)] });
+const offeringX: EsppOffering = {
+  id: "o1",
+  symbol: "ACME",
+  offeringDate: "2024-11-01",
+  offeringFmv: 40,
+  discountPct: 15,
+  lookback: true,
+  purchases: [
+    { id: "p1", purchaseDate: "2026-04-30", purchaseFmv: 42, price: 34, shares: 10, totalPaid: 340, qualifyingDate: "2027-05-01", status: "confirmed" },
+    { id: "p2", purchaseDate: "2027-04-30", purchaseFmv: 44, price: 34, shares: 12, totalPaid: 408, qualifyingDate: "2028-05-01", status: "forecast" },
+    { id: "p3", purchaseDate: "2025-04-30", purchaseFmv: 30, price: 25.5, shares: 5, totalPaid: 127.5, qualifyingDate: "2026-11-02", status: "confirmed" },
+  ],
+};
+
+describe("awardLabel", () => {
+  it("shows the award number and falls back to the internal id", () => {
+    expect(awardLabel(awardA)).toBe("A-1001");
+    expect(awardLabel(awardB)).toBe("acme-g2");
+    expect(awardLabel({ id: "x", awardNumber: "  " })).toBe("x");
+  });
+});
+
+describe("vestRow", () => {
+  it("uses the per-award election override and the rounding rule", () => {
+    const v = mkVest("a", "2027-03-01");
+    expect(vestRow(mkAward({ id: "a", vests: [v], withholdElectionPct: 25.5 }), v, ctx({ roundingRule: "floor" })).withheld).toBe(25);
+    expect(vestRow(mkAward({ id: "a", vests: [v], withholdElectionPct: 25.5 }), v, ctx({ roundingRule: "ceil" })).withheld).toBe(26);
+  });
+  it("gives null values when no price exists", () => {
+    const v = mkVest("a", "2027-03-01");
+    const r = vestRow(mkAward({ id: "a", symbol: "NOPE", vests: [v] }), v, ctx());
+    expect(r.fmv).toBeNull();
+    expect(r.value).toBeNull();
+  });
+});
+
+describe("unvestedRows", () => {
+  it("lists forecast vests only, sorted, valued at the current price", () => {
+    const v = unvestedRows([awardA, awardB], ctx());
+    expect(v.rows.map((r) => r.vest.id)).toEqual(["a", "e", "b", "c", "d", "f"]);
+    expect(v.rows[0]).toMatchObject({ shares: 100, value: 4400, awardId: "A-1001", symbol: "ACME", grantDate: "2025-01-01" });
+    expect(v.rows[1]).toMatchObject({ awardId: "acme-g2" });
     expect(v.excludedCount).toBe(0);
   });
-
-  it("applies the leave date and counts the excluded events inside the window", () => {
-    const v = upcoming([award], ctx({ leaveDate: "2027-06-30" }));
-    expect(v.totals.count).toBe(1);
-    expect(v.excludedCount).toBe(1); // 2027-09-01; the 2028 vest is outside the 12-month window
-    expect(v.rows.find((r) => r.vest.id === "b")!.afterLeave).toBe(true);
+  it("applies the leave date (inclusive) and counts what it hides", () => {
+    const v = unvestedRows([awardA, awardB], ctx({ leaveDate: "2027-03-15" }));
+    expect(v.rows.map((r) => r.vest.id)).toEqual(["a", "e", "b"]);
+    expect(v.excludedCount).toBe(3);
   });
-
-  it("uses the per-award election override and the rounding rule", () => {
-    const v = upcoming([{ ...award, withholdElectionPct: 25.5 }], ctx({ roundingRule: "floor" }));
-    expect(v.rows[0]!.withheld).toBe(25);
-    expect(upcoming([{ ...award, withholdElectionPct: 25.5 }], ctx({ roundingRule: "ceil" })).rows[0]!.withheld).toBe(26);
-  });
-
-  it("shows n/a values (null) when no price exists", () => {
-    const v = upcoming([{ ...award, symbol: "NOPE" }], ctx());
-    expect(v.rows[0]!.fmv).toBeNull();
-    expect(v.rows[0]!.value).toBeNull();
-    expect(v.totals.gross).toBe(0);
-  });
-
-  it("projects with growth mode", () => {
-    const v = upcoming([award], ctx({ priceMode: "growth", priceGrowthPctPerYear: 10 }));
-    expect(v.rows[1]!.fmv!).toBeGreaterThan(44);
+  it("leaves value null without a price", () => {
+    expect(unvestedRows([{ ...awardB, symbol: "NOPE" }], ctx()).rows[0]!.value).toBeNull();
   });
 });
 
-describe("yearlySeries", () => {
-  const award: Award = {
-    id: "a",
-    symbol: "ACME",
-    grantDate: "2025-01-01",
-    totalShares: 300,
-    notes: "",
-    vests: [
-      { id: "1", vestDate: "2027-03-01", shares: 100, status: "forecast", estFmv: 1, estSharesWithheld: 0, estNetShares: 100, activityIds: [] },
-      { id: "2", vestDate: "2028-03-01", shares: 100, status: "forecast", estFmv: 1, estSharesWithheld: 0, estNetShares: 100, activityIds: [] },
-    ],
-  };
-  const offering: EsppOffering = {
-    id: "o",
-    symbol: "ACME",
-    offeringDate: "2026-11-01",
-    offeringFmv: 40,
-    discountPct: 15,
-    lookback: true,
-    purchases: [{ id: "p", purchaseDate: "2027-04-30", purchaseFmv: 40, price: 34, shares: 10, totalPaid: 340, qualifyingDate: "2028-11-02", status: "forecast" }],
-  };
-
-  it("groups by year and sums RSU and ESPP", () => {
-    const s = yearlySeries([award], [offering], ctx());
-    expect(s.years.map((y) => y.year)).toEqual([2027, 2028]);
-    expect(s.years[0]).toMatchObject({ rsuCount: 1, rsuGross: 4400, rsuNetShares: 78, rsuNetCash: 3432, esppCount: 1, esppShares: 10, esppIncome: 100, esppCost: 340, totalIncome: 4500 });
-    expect(s.years[1]).toMatchObject({ rsuGross: 4400, esppCount: 0, totalIncome: 4400 });
-    expect(s.totalIncome).toBe(8900);
-    expect(s.excludedCount).toBe(0);
+describe("equityPosition (owned vs unvested)", () => {
+  it("owned = confirmed net vest shares + confirmed ESPP shares; unvested = forecast vests; all at the current price", () => {
+    const p = equityPosition([awardA, awardB], [offeringX], ctx());
+    expect(p.rsuOwned).toEqual({ shares: 78, value: 3432 }); // 100 - 22 withheld
+    expect(p.esppOwned).toEqual({ shares: 15, value: 660 }); // p1 + p3; forecast p2 not counted
+    expect(p.owned).toEqual({ shares: 93, value: 4092 });
+    expect(p.unvested).toEqual({ shares: 100 + 50 + 100 + 100 + 30 + 50, value: 430 * 44 });
+    expect(p.total.shares).toBe(93 + 430);
+    expect(p.total.value).toBe(4092 + 18920);
+    expect(p.prices).toEqual([{ symbol: "ACME", price: 44 }]);
+    expect(p.awaitingCount).toBe(1);
+    expect(p.excludedAfterLeave).toBe(0);
   });
-
-  it("drops events after the leave date and reports how many", () => {
-    const s = yearlySeries([award], [offering], ctx({ leaveDate: "2027-12-31" }));
-    expect(s.years.map((y) => y.year)).toEqual([2027]);
-    expect(s.excludedCount).toBe(1);
-    const early = yearlySeries([award], [offering], ctx({ leaveDate: "2027-03-31" }));
-    expect(early.excludedCount).toBe(2); // 2028 vest and the April ESPP purchase
-    expect(early.years[0]!.esppCount).toBe(0);
+  it("drops vests after the leave date from unvested and reports the count", () => {
+    const p = equityPosition([awardA, awardB], [], ctx({ leaveDate: "2027-12-31" }));
+    expect(p.unvested.shares).toBe(100 + 50 + 100 + 30);
+    expect(p.excludedAfterLeave).toBe(2);
   });
-
-  it("includes an event ON the leave date", () => {
-    expect(yearlySeries([award], [], ctx({ leaveDate: "2027-03-01" })).years[0]!.rsuCount).toBe(1);
+  it("gives a null value (not a wrong sum) when a symbol has no price", () => {
+    const p = equityPosition([awardA, { ...awardB, symbol: "NOPE" }], [], ctx());
+    expect(p.unvested.value).toBeNull();
+    expect(p.owned.value).toBe(3432);
+    expect(p.total.value).toBeNull();
+    expect(p.prices).toContainEqual({ symbol: "NOPE", price: null });
+  });
+  it("is all zero for no data", () => {
+    expect(equityPosition([], [], ctx()).total).toEqual({ shares: 0, value: 0 });
   });
 });
 
-describe("goalGap", () => {
-  it("is target minus current, floored at zero", () => {
-    expect(goalGap({ targetAmount: 1000, currentValue: 400 })).toBe(600);
-    expect(goalGap({ targetAmount: 1000, currentValue: 1200 })).toBe(0);
-    expect(goalGap({ targetAmount: null, currentValue: 5 })).toBeNull();
+describe("nextVest", () => {
+  it("adds up the awards vesting on the earliest date, with a per-award line", () => {
+    const n = nextVest([awardA, awardB], ctx())!;
+    expect(n.date).toBe("2027-03-01");
+    expect(n.totalShares).toBe(130);
+    expect(n.totalValue).toBe(5720);
+    expect(n.daysAway).toBe(89);
+    expect(n.lines).toEqual([
+      { awardId: "A-1001", symbol: "ACME", shares: 100, value: 4400 },
+      { awardId: "acme-g2", symbol: "ACME", shares: 30, value: 1320 },
+    ]);
+  });
+  it("respects the leave date and returns null when nothing is left", () => {
+    expect(nextVest([awardA], ctx({ leaveDate: "2026-12-31" }))).toBeNull();
+    expect(nextVest([], ctx())).toBeNull();
+  });
+  it("has a null total value when a price is missing", () => {
+    expect(nextVest([{ ...awardB, symbol: "NOPE" }], ctx())!.totalValue).toBeNull();
+  });
+});
+
+describe("upcomingEvents", () => {
+  it("lists later vests, expected ESPP purchases and qualifying dates, soonest first, skipping the next-vest date", () => {
+    const ev = upcomingEvents([awardA, awardB], [offeringX], ctx());
+    expect(ev.map((e) => [e.date, e.kind])).toEqual([
+      ["2027-03-15", "vest"],
+      ["2027-04-30", "purchase"],
+      ["2027-05-01", "qualifies"],
+      ["2027-09-01", "vest"],
+      ["2028-03-01", "vest"],
+      ["2029-03-01", "vest"],
+    ]);
+    expect(ev[0]).toMatchObject({ symbol: "ACME", ref: "A-1001", shares: 50, daysAway: 103 });
+    expect(ev[2]).toMatchObject({ ref: "2024-11-01", shares: 10 });
+  });
+  it("applies the limit and the leave date", () => {
+    expect(upcomingEvents([awardA, awardB], [offeringX], ctx(), 2)).toHaveLength(2);
+    expect(upcomingEvents([awardA, awardB], [offeringX], ctx({ leaveDate: "2027-04-01" })).map((e) => e.kind)).toEqual(["vest", "qualifies"]);
+  });
+});
+
+describe("groupByMonth", () => {
+  it("groups date-sorted rows by month with quantity and value subtotals", () => {
+    const g = groupByMonth(unvestedRows([awardA, awardB], ctx()).rows);
+    expect(g.map((x) => x.key)).toEqual(["2027-03", "2027-09", "2028-03", "2029-03"]);
+    expect(g[0]).toMatchObject({ shares: 180, value: 7920 });
+    expect(g[0]!.rows.map((r) => r.vest.id)).toEqual(["a", "e", "b"]);
+    expect(g[1]).toMatchObject({ shares: 100, value: 4400 });
+  });
+  it("has a null month value when any row in it is unpriced, and no groups for no rows", () => {
+    expect(groupByMonth(unvestedRows([{ ...awardB, symbol: "NOPE" }], ctx()).rows)[0]!.value).toBeNull();
+    expect(groupByMonth([])).toEqual([]);
+  });
+});
+
+describe("cumulativeSeries", () => {
+  const rows = unvestedRows([awardA, awardB], ctx()).rows;
+  it("All: steps up on each vest date from 0 on today, merging same-day vests", () => {
+    const s = cumulativeSeries(rows, "All", TODAY);
+    expect(s.map((p) => [p.date, p.shares])).toEqual([
+      [TODAY, 0],
+      ["2027-03-01", 130],
+      ["2027-03-15", 180],
+      ["2027-09-01", 280],
+      ["2028-03-01", 380],
+      ["2029-03-01", 430],
+    ]);
+    expect(s[1]!.value).toBe(5720);
+    expect(s.at(-1)!.value).toBe(430 * 44);
+  });
+  it("3M cuts at today + 3 months (inclusive) and a range with no vest is a flat zero line", () => {
+    expect(cumulativeSeries(rows, "3M", TODAY).map((p) => [p.date, p.shares])).toEqual([
+      [TODAY, 0],
+      ["2027-03-01", 130],
+      ["2027-03-02", 130],
+    ]);
+    expect(cumulativeSeries(rows.slice(3), "3M", TODAY)).toEqual([
+      { date: TODAY, shares: 0, value: 0 },
+      { date: "2027-03-02", shares: 0, value: 0 },
+    ]);
+  });
+  it("6M, 1Y, 2Y and 3Y cut off at today + N months and extend the last step to the range end", () => {
+    expect(cumulativeSeries(rows, "6M", TODAY).map((p) => [p.date, p.shares])).toEqual([
+      [TODAY, 0],
+      ["2027-03-01", 130],
+      ["2027-03-15", 180],
+      ["2027-06-02", 180],
+    ]);
+    expect(cumulativeSeries(rows, "6M", TODAY).length).toBe(4);
+    expect(cumulativeSeries(rows, "1Y", TODAY).at(-1)).toMatchObject({ date: "2027-12-02", shares: 280 });
+    expect(cumulativeSeries(rows, "2Y", TODAY).at(-1)).toMatchObject({ date: "2028-12-02", shares: 380 });
+    expect(cumulativeSeries(rows, "3Y", TODAY).at(-1)).toMatchObject({ date: "2029-12-02", shares: 430 });
+  });
+  it("is just the start point when there is nothing to vest", () => {
+    expect(cumulativeSeries([], "All", TODAY)).toEqual([{ date: TODAY, shares: 0, value: 0 }]);
+  });
+});
+
+describe("esppStatus and esppRows", () => {
+  it("qualifies on the qualifying date and counts the days before it", () => {
+    expect(esppStatus("2026-12-02", TODAY)).toEqual({ qualified: true, daysLeft: 0, label: "Qualified" });
+    expect(esppStatus("2026-12-01", TODAY).qualified).toBe(true);
+    expect(esppStatus("2026-12-03", TODAY)).toEqual({ qualified: false, daysLeft: 1, label: "Not yet (1 day)" });
+    expect(esppStatus("2027-12-02", TODAY).label).toBe("Not yet (365 days)");
+  });
+  it("builds a row per non-skipped purchase with current value, gain, qualifying date and status", () => {
+    const { rows, excludedCount } = esppRows([offeringX], ctx());
+    expect(excludedCount).toBe(0);
+    expect(rows.map((r) => r.purchase.id)).toEqual(["p2", "p1", "p3"]); // newest purchase first
+    const p1 = rows.find((r) => r.purchase.id === "p1")!;
+    expect(p1).toMatchObject({ currentValue: 440, gain: 100, qualifyingDate: "2027-05-01" });
+    expect(p1.status.label).toBe("Not yet (150 days)");
+    const p3 = rows.find((r) => r.purchase.id === "p3")!;
+    expect(p3.qualifyingDate).toBe("2026-11-02");
+    expect(p3.status.qualified).toBe(true);
+  });
+  it("drops expected purchases after the leave date and skipped purchases; null value without price", () => {
+    const withSkip: EsppOffering = { ...offeringX, purchases: [...offeringX.purchases, { ...offeringX.purchases[0]!, id: "p4", status: "skipped" }] };
+    const r = esppRows([withSkip], ctx({ leaveDate: "2027-01-01" }));
+    expect(r.rows.map((x) => x.purchase.id)).toEqual(["p1", "p3"]);
+    expect(r.excludedCount).toBe(1);
+    expect(esppRows([{ ...offeringX, symbol: "NOPE" }], ctx()).rows[0]!.gain).toBeNull();
   });
 });
 

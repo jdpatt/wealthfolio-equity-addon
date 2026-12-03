@@ -1,26 +1,45 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Award, EsppOffering, Settings } from "equity-core";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Button,
+  buttonVariants,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  Icons,
+  Page,
+  PageContent,
+  PageHeader,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@wealthfolio/ui";
+import { DEFAULT_SETTINGS, type Award, type EsppOffering, type Settings } from "equity-core";
 import { collectSymbols, type Runtime } from "../runtime";
 import type { PriceMap } from "../prices";
-import { describeError, needsInput, type PricingCtx } from "../viewModel";
+import { awardLabel, describeError, needsInput, type PricingCtx } from "../viewModel";
+import { AwardDialog } from "./AwardDialog";
 import { AwardsTab } from "./AwardsTab";
-import { DataTab } from "./DataTab";
+import { EsppDialog } from "./EsppDialog";
 import { EsppTab } from "./EsppTab";
-import { Message, S, TabPanel, Tabs, type TabDef } from "./kit";
 import { OverviewTab } from "./OverviewTab";
-import { SettingsTab } from "./SettingsTab";
-import type { Actions, Data } from "./types";
-import { WhatIfTab } from "./WhatIfTab";
+import { Notice } from "./parts";
+import { SettingsDialog } from "./SettingsDialog";
+import type { Actions, Data, Openers } from "./types";
 
-type TabId = "overview" | "awards" | "espp" | "whatif" | "settings" | "data";
-const TABS: readonly TabDef<TabId>[] = [
-  { id: "overview", label: "Overview" },
-  { id: "awards", label: "Awards" },
-  { id: "espp", label: "ESPP" },
-  { id: "whatif", label: "What-if" },
-  { id: "settings", label: "Settings" },
-  { id: "data", label: "Data" },
-];
+type TabId = "overview" | "awards" | "espp";
+const SUBTITLE = "RSU vests and ESPP purchases, estimated at the current share price";
+
+type Confirm = { kind: "award"; item: Award } | { kind: "offering"; item: EsppOffering } | null;
 
 export function App({ runtime }: { runtime: Runtime }) {
   const [tab, setTab] = useState<TabId>("overview");
@@ -28,6 +47,12 @@ export function App({ runtime }: { runtime: Runtime }) {
   const [error, setError] = useState<string | null>(runtime.bootError);
   const [prices, setPrices] = useState<PriceMap>(runtime.prices.get());
   const [priceBusy, setPriceBusy] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [awardDlg, setAwardDlg] = useState<{ open: boolean; award: Award | null }>({ open: false, award: null });
+  const [esppDlg, setEsppDlg] = useState<{ open: boolean; offering: EsppOffering | null }>({ open: false, offering: null });
+  const [confirm, setConfirm] = useState<Confirm>(null);
+  const [confirmErr, setConfirmErr] = useState<string | null>(null);
+  const [flash, setFlash] = useState<string | null>(null);
   const dataRef = useRef<Data | null>(null);
   const today = runtime.today();
 
@@ -84,6 +109,7 @@ export function App({ runtime }: { runtime: Runtime }) {
       async saveAward(a: Award) {
         await runtime.repo.saveAward(a);
         await afterWrite(true);
+        setFlash(`Saved award ${awardLabel(a)}.`);
       },
       async deleteAward(id: string) {
         await runtime.repo.deleteAward(id);
@@ -92,6 +118,7 @@ export function App({ runtime }: { runtime: Runtime }) {
       async saveOffering(o: EsppOffering) {
         await runtime.repo.saveOffering(o);
         await afterWrite(true);
+        setFlash(`Saved ESPP offering ${o.symbol} (${o.offeringDate}).`);
       },
       async deleteOffering(id: string) {
         await runtime.repo.deleteOffering(id);
@@ -101,6 +128,7 @@ export function App({ runtime }: { runtime: Runtime }) {
         await runtime.repo.saveSettings(s);
         runtime.prices.reresolve(s.manualPrices);
         await afterWrite(false);
+        setFlash("Settings saved.");
       },
       async replaceVest(awardId, vestId, next) {
         const award = await runtime.repo.getAward(awardId);
@@ -115,60 +143,147 @@ export function App({ runtime }: { runtime: Runtime }) {
     };
   }, [runtime, load, refreshPrices]);
 
+  const open = useMemo<Openers>(
+    () => ({
+      editAward: (award) => setAwardDlg({ open: true, award }),
+      deleteAward: (item) => {
+        setConfirmErr(null);
+        setConfirm({ kind: "award", item });
+      },
+      editOffering: (offering) => setEsppDlg({ open: true, offering }),
+      deleteOffering: (item) => {
+        setConfirmErr(null);
+        setConfirm({ kind: "offering", item });
+      },
+    }),
+    [],
+  );
+
+  const doDelete = async () => {
+    if (!confirm) return;
+    try {
+      if (confirm.kind === "award") await actions.deleteAward(confirm.item.id);
+      else await actions.deleteOffering(confirm.item.id);
+      setFlash(confirm.kind === "award" ? `Deleted award ${awardLabel(confirm.item)}.` : `Deleted offering ${confirm.item.symbol}.`);
+      setConfirm(null);
+    } catch (e) {
+      setConfirmErr(describeError(e));
+    }
+  };
+
   const pricing: PricingCtx | null = data ? { today, prices, settings: data.settings } : null;
   const notices = data ? Object.values(prices).filter((p) => p.notice) : [];
 
+  const headerActions = (
+    <>
+      {tab === "awards" ? (
+        <Button onClick={() => open.editAward(null)}>
+          <Icons.Plus className="size-4" aria-hidden="true" />
+          Add award
+        </Button>
+      ) : tab === "espp" ? (
+        <Button onClick={() => open.editOffering(null)}>
+          <Icons.Plus className="size-4" aria-hidden="true" />
+          Add ESPP
+        </Button>
+      ) : (
+        <Button variant="outline" onClick={() => void refreshPrices()} disabled={priceBusy}>
+          <Icons.Refresh className="size-4" aria-hidden="true" />
+          {priceBusy ? "Refreshing..." : "Refresh prices"}
+        </Button>
+      )}
+      <DropdownMenu>
+        <DropdownMenuTrigger className={buttonVariants({ variant: "outline", size: "icon" })} aria-label="More actions">
+          <Icons.MoreVertical className="size-4" aria-hidden="true" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onClick={() => setSettingsOpen(true)}>
+            <Icons.Settings className="size-4" />
+            Settings
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </>
+  );
+
   return (
-    <div style={S.page}>
-      <h1 style={S.h1}>Equity compensation</h1>
-      {error ? (
-        <Message kind="error">
-          <strong>Could not read stored equity data.</strong> {error}
-          <div style={S.muted}>
-            Nothing was changed. If the data is damaged, open the Data tab to import a backup, or use Repair index.
-          </div>
-        </Message>
-      ) : null}
-      <Tabs tabs={TABS} active={tab} onChange={setTab} />
-      {notices.map((p) => (
-        <Message key={p.symbol} kind="notice">
-          {p.notice}
-        </Message>
-      ))}
-      {priceBusy ? <div style={S.muted}>Looking up quotes...</div> : null}
-      <TabPanel label={TABS.find((t) => t.id === tab)!.label}>
-        {tab === "data" ? (
-          <DataTab runtime={runtime} actions={actions} />
-        ) : !data || !pricing ? (
+    <Page>
+      <PageHeader heading="Equity" text={SUBTITLE} actions={headerActions} />
+      <PageContent>
+        {error ? (
+          <Notice kind="error">
+            <strong>Could not read stored equity data.</strong> {error} Nothing was changed. If the data is damaged, open Settings from the ⋮ menu to import a backup, or use Repair index on its Data tab.
+          </Notice>
+        ) : null}
+        {flash ? <Notice kind="success">{flash}</Notice> : null}
+        {notices.map((p) => (
+          <Notice key={p.symbol} kind="warning">
+            {p.notice}
+          </Notice>
+        ))}
+        {!data || !pricing ? (
           error ? null : <div role="status">Loading...</div>
         ) : (
-          <TabBody tab={tab} data={data} prices={prices} pricing={pricing} today={today} actions={actions} runtime={runtime} />
+          <Tabs value={tab} onValueChange={(v) => setTab(v as TabId)}>
+            <TabsList>
+              <TabsTrigger value="overview">Overview</TabsTrigger>
+              <TabsTrigger value="awards">Awards</TabsTrigger>
+              <TabsTrigger value="espp">ESPP</TabsTrigger>
+            </TabsList>
+            <TabsContent value="overview" className="pt-4">
+              <OverviewTab data={data} prices={prices} pricing={pricing} today={today} actions={actions} runtime={runtime} open={open} />
+            </TabsContent>
+            <TabsContent value="awards" className="pt-4">
+              <AwardsTab data={data} prices={prices} pricing={pricing} today={today} actions={actions} runtime={runtime} open={open} />
+            </TabsContent>
+            <TabsContent value="espp" className="pt-4">
+              <EsppTab data={data} prices={prices} pricing={pricing} today={today} actions={actions} runtime={runtime} open={open} />
+            </TabsContent>
+          </Tabs>
         )}
-      </TabPanel>
-    </div>
-  );
-}
+      </PageContent>
 
-function TabBody(p: {
-  tab: Exclude<TabId, "data">;
-  data: Data;
-  prices: PriceMap;
-  pricing: PricingCtx;
-  today: string;
-  actions: Actions;
-  runtime: Runtime;
-}) {
-  const props = { data: p.data, prices: p.prices, pricing: p.pricing, today: p.today, actions: p.actions, runtime: p.runtime };
-  switch (p.tab) {
-    case "overview":
-      return <OverviewTab {...props} />;
-    case "awards":
-      return <AwardsTab {...props} />;
-    case "espp":
-      return <EsppTab {...props} />;
-    case "whatif":
-      return <WhatIfTab {...props} />;
-    case "settings":
-      return <SettingsTab {...props} />;
-  }
+      {/* Settings stays reachable when storage is unreadable, so a backup can be imported. */}
+      <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} settings={data?.settings ?? DEFAULT_SETTINGS} actions={actions} runtime={runtime} />
+      {data && pricing ? (
+        <>
+          <AwardDialog open={awardDlg.open} award={awardDlg.award} pricing={pricing} onClose={() => setAwardDlg((d) => ({ ...d, open: false }))} onSave={actions.saveAward} />
+          <EsppDialog
+            open={esppDlg.open}
+            offering={esppDlg.offering}
+            defaultLookback={data.settings.esppLookback}
+            onClose={() => setEsppDlg((d) => ({ ...d, open: false }))}
+            onSave={actions.saveOffering}
+          />
+        </>
+      ) : null}
+
+      <AlertDialog open={confirm != null} onOpenChange={(o) => !o && setConfirm(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{confirm?.kind === "award" ? "Delete award?" : "Delete ESPP offering?"}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirm?.kind === "award"
+                ? `Delete award ${awardLabel(confirm.item)} (${confirm.item.symbol}) and all ${confirm.item.vests.length} vests? This cannot be undone.`
+                : confirm
+                  ? `Delete the ${confirm.item.symbol} offering of ${confirm.item.offeringDate} and its ${confirm.item.purchases.length} purchases? This cannot be undone.`
+                  : ""}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {confirmErr ? <Notice kind="error">{confirmErr}</Notice> : null}
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault();
+                void doDelete();
+              }}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </Page>
+  );
 }

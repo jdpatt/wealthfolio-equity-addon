@@ -18,6 +18,8 @@ export interface Runtime {
   /** Relabels the sidebar item: "Equity (N)" while N > 0. */
   setAwaiting(n: number): void;
   log(msg: string): void;
+  /** Shares per symbol held in an account, from Wealthfolio's holdings. Read-only. */
+  holdings(accountId: string): Promise<{ symbol: string; quantity: number }[]>;
   /** Opens a Wealthfolio route, e.g. `/accounts/<id>`. */
   navigate(route: string): Promise<void>;
 }

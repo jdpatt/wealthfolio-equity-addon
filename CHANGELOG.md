@@ -2,6 +2,19 @@
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.0] - 2026-12-03
+
+### Added
+- Transfers out: a TRANSFER_OUT in the equity account is mapped to lots like a sale. The shares count as moved out, with no gain or loss.
+- Sales and moves outside the equity account can be entered by hand from a vest's or purchase's menu, and removed there.
+- Held check: the review list shows when the shares tracked here differ from Wealthfolio's holding in the equity account. You can accept a difference you expect.
+- ESPP purchases whose date has passed are review items: record the actual shares and prices, or mark the purchase as not made.
+- Several deposits for one vest or purchase: a delivery whose linked deposits add up to fewer shares is a "partly linked" item, with a button to link another deposit.
+- Settings: match window for RSU and ESPP deposits (default 3 and 10 days).
+
+### Changed
+- The link picker no longer offers activities already linked to that delivery.
+
 ## [0.3.1] - 2026-12-03
 
 ### Fixed

@@ -29,6 +29,8 @@ import {
   applyAllocation,
   checkAllocation,
   confirmVest,
+  esppPurchasePrice,
+  handSale,
   settleBeforeHistory,
   skipVest,
   suggestAllocation,
@@ -37,15 +39,17 @@ import {
   type Award,
   type BeforeHistory,
   type DeliveryGroup,
+  type EsppPurchase,
   type ISODate,
   type LinkCandidate,
   type Lot,
   type LotRow,
+  type SaleEvent,
   type VestEvent,
 } from "equity-core";
 import { listActivities, toAccountActivity, writableAccounts, writeLotNote, type HostAccount, type HostActivity } from "../activities";
 import { fmtDate, fmtPrice, fmtShares } from "../format";
-import { holdingLabel, lotsView, todoItems, type LotsView, type SkippedItem, type TodoItem } from "../lotsView";
+import { heldMismatches, holdingLabel, lotsView, todoItems, type DuePurchase, type LotsView, type SkippedItem, type TodoItem } from "../lotsView";
 import type { Runtime } from "../runtime";
 import { currentPriceFor, describeError, needsInput, parseNumber, snoozeVest, vestRow, type PricingCtx } from "../viewModel";
 import type { MenuAction } from "./menus";
@@ -83,8 +87,14 @@ export interface Sync {
   skipVest(award: Award, vest: VestEvent): void;
   editBeforeHistory(symbol: string): void;
   linkGroup(g: DeliveryGroup, c: LinkCandidate): void;
-  /** Opens the link picker for a delivery (all transfers in and buys of its symbol). */
+  /** Opens the link picker for a delivery (transfers in and buys of its symbol not already linked to it). */
   chooseLink(g: DeliveryGroup): void;
+  /** Records an expected ESPP purchase whose date passed: actual shares and prices. */
+  recordPurchase(due: DuePurchase): void;
+  /** Marks an expected ESPP purchase as not made; it moves to the hidden items. */
+  skipPurchase(due: DuePurchase): void;
+  /** Accepts the current difference between shares here and Wealthfolio's holding until either changes. */
+  acceptDifference(symbol: string, addon: number, wealthfolio: number): void;
   /** Removes a link to an activity that is no longer in the equity account. */
   dropLink(lot: Lot, activityId: string): void;
   /** Removes the sale records of one Wealthfolio SELL; it is offered for mapping again if it still exists. */
@@ -123,6 +133,9 @@ export function useSync(p: {
   const [record, setRecord] = useState<{ award: Award; vest: VestEvent } | null>(null);
   const [historyOf, setHistoryOf] = useState<string | null>(null);
   const [receive, setReceive] = useState<SkippedItem | null>(null);
+  const [due, setDue] = useState<DuePurchase | null>(null);
+  const [handLot, setHandLot] = useState<Lot | null>(null);
+  const [holdings, setHoldings] = useState<Map<string, number> | null>(null);
 
   const loaded = p.data != null;
   const accountId = data.settings.defaultAccountId;
@@ -154,6 +167,15 @@ export function useSync(p: {
       const rows: HostActivity[] = [];
       for (const s of symbolKey.split(",")) rows.push(...(await listActivities(runtime.activities, okAccount.id, s)));
       setHost(rows);
+      // The held check is secondary: if holdings can't be read, the rest of the review still works.
+      try {
+        const m = new Map<string, number>();
+        for (const h of await runtime.holdings(okAccount.id)) m.set(h.symbol, (m.get(h.symbol) ?? 0) + h.quantity);
+        setHoldings(m);
+      } catch (e) {
+        runtime.log(`holdings read failed: ${describeError(e)}`);
+        setHoldings(null);
+      }
     } catch (e) {
       setMsg({ kind: "error", text: `Could not read Wealthfolio activities: ${describeError(e)}` });
     } finally {
@@ -167,10 +189,20 @@ export function useSync(p: {
 
   const activities = useMemo(() => host?.map(toAccountActivity) ?? null, [host]);
   const pricing = p.pricing;
-  const view = useMemo(() => lotsView(data, activities, (s) => (pricing ? currentPriceFor(s, pricing) : null), today), [data, activities, pricing, today]);
+  const { linkWindowRsuDays: rsuWindow, linkWindowEsppDays: esppWindow, leaveDate, reconcileAck } = data.settings;
+  const view = useMemo(
+    () => lotsView(data, activities, (s) => (pricing ? currentPriceFor(s, pricing) : null), today, { windows: { rsu: rsuWindow ?? 3, espp: esppWindow ?? 10 }, leaveDate }),
+    [data, activities, pricing, today, rsuWindow, esppWindow, leaveDate],
+  );
   const todos = useMemo(
-    () => todoItems(view, loaded ? needsInput(data.awards, today) : [], accountProblem(account)),
-    [view, data.awards, today, account, loaded],
+    () =>
+      todoItems(
+        view,
+        loaded ? needsInput(data.awards, today) : [],
+        accountProblem(account),
+        holdings && activities ? heldMismatches(view, holdings, reconcileAck ?? {}) : [],
+      ),
+    [view, data.awards, today, account, loaded, holdings, activities, reconcileAck],
   );
 
   const run = useCallback(async (fn: () => Promise<string | null>): Promise<boolean> => {
@@ -229,8 +261,14 @@ export function useSync(p: {
 
   const byId = new Map((activities ?? []).map((a) => [a.id, a]));
   const lotActions = (lot: Lot): MenuAction[] => {
-    const sold = new Map<string, ISODate>();
-    for (const s of view.salesByLot.get(lot.key) ?? []) if (s.activityId && !s.beforeTracking) sold.set(s.activityId, s.sellDate);
+    const sold = new Map<string, { date: ISODate; moved: boolean }>();
+    const byHand: SaleEvent[] = [];
+    for (const s of view.salesByLot.get(lot.key) ?? []) {
+      if (s.beforeTracking) continue;
+      if (s.activityId) sold.set(s.activityId, { date: s.sellDate, moved: s.kind === "moved" });
+      else byHand.push(s);
+    }
+    const held = view.held.get(lot.key) ?? 0;
     const name = `${fmtDate(lot.acquired)} ${lotName(lot)}`;
     return [
       ...(activities ? [{ label: "Link to a Wealthfolio activity...", icon: Icons.Link, onClick: () => setLinkTarget(targetOfLot(lot)) }] : []),
@@ -245,12 +283,21 @@ export function useSync(p: {
             }),
         };
       }),
-      ...[...sold].map(([activityId, date]) => ({
-        label: `Remove mapping of the ${fmtDate(date)} sale`,
+      ...[...sold].map(([activityId, { date, moved }]) => ({
+        label: `Remove mapping of the ${fmtDate(date)} ${moved ? "transfer out" : "sale"}`,
         onClick: () =>
           void run(async () => {
             await actions.unmapSale(activityId, date);
-            return `Removed the mapping of the ${fmtDate(date)} sale. The sale itself is unchanged in Wealthfolio.`;
+            return `Removed the mapping of the ${fmtDate(date)} ${moved ? "transfer out" : "sale"}. It is unchanged in Wealthfolio.`;
+          }),
+      })),
+      ...(held > 0 ? [{ label: "Record a sale or move not in Wealthfolio...", onClick: () => setHandLot(lot) }] : []),
+      ...byHand.map((s) => ({
+        label: `Remove the ${fmtDate(s.sellDate)} ${s.kind === "moved" ? "move" : "sale"} entered by hand`,
+        onClick: () =>
+          void run(async () => {
+            await actions.removeSale(s);
+            return `Removed the ${fmtDate(s.sellDate)} ${s.kind === "moved" ? "move" : "sale"} of the ${name}.`;
           }),
       })),
       ...(view.preHistory.has(lot.key) ? [{ label: "Edit shares held when the account's history starts...", onClick: () => setHistoryOf(lot.symbol) }] : []),
@@ -321,7 +368,7 @@ export function useSync(p: {
         onClose={() => setPick(null)}
         onSave={async (sale, allocations, writeNote) => {
           await actions.applyLotChanges({ sales: applyAllocation(sale, allocations) });
-          let text = `Mapped the ${fmtDate(sale.date)} sale.`;
+          let text = `Mapped the ${fmtDate(sale.date)} ${sale.type === "TRANSFER_OUT" ? "transfer out" : "sale"}.`;
           if (writeNote) {
             const raw = host?.find((h) => h.id === sale.id);
             if (raw) {
@@ -347,6 +394,40 @@ export function useSync(p: {
                 await actions.replaceVest(record.award.id, record.vest.id, next);
                 setRecord(null);
                 setMsg({ kind: "success", text: `Recorded the ${fmtDate(record.vest.vestDate)} vest. It now shows under Vested shares on the Awards tab.` });
+              }}
+            />
+          ) : null}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={due != null} onOpenChange={(o) => !o && setDue(null)}>
+        <DialogContent className="sm:max-w-xl">
+          {due ? (
+            <RecordPurchaseBody
+              due={due}
+              onClose={() => setDue(null)}
+              onSave={async (next) => {
+                await actions.saveOffering({ ...due.offering, purchases: due.offering.purchases.map((x) => (x.id === next.id ? next : x)) });
+                setDue(null);
+                setMsg({ kind: "success", text: `Recorded the ${fmtDate(next.purchaseDate)} ESPP purchase. Link or log its shares from the review list.` });
+              }}
+            />
+          ) : null}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={handLot != null} onOpenChange={(o) => !o && setHandLot(null)}>
+        <DialogContent className="sm:max-w-xl">
+          {handLot ? (
+            <HandSaleBody
+              lot={handLot}
+              held={view.held.get(handLot.key) ?? 0}
+              today={today}
+              onClose={() => setHandLot(null)}
+              onSave={async (sale) => {
+                await actions.applyLotChanges({ sales: [sale] });
+                setHandLot(null);
+                setMsg({ kind: "success", text: `Recorded the ${fmtDate(sale.sellDate)} ${sale.kind === "moved" ? "move" : "sale"} of ${fmtShares(sale.shares)} shares. Nothing changed in Wealthfolio.` });
               }}
             />
           ) : null}
@@ -447,7 +528,18 @@ export function useSync(p: {
         date: g.date,
         shares: g.shares,
         title: `${fmtDate(g.date)} ${g.type === "espp" ? "ESPP purchase" : "vest"}`,
-        exclude: [],
+        exclude: [...new Set(g.lots.flatMap((l) => l.activityIds))],
+      }),
+    recordPurchase: setDue,
+    skipPurchase: ({ offering, purchase }) =>
+      void run(async () => {
+        await actions.saveOffering({ ...offering, purchases: offering.purchases.map((x) => (x.id === purchase.id ? { ...x, status: "skipped" as const, notTracked: true as const } : x)) });
+        return `Marked the ${fmtDate(purchase.purchaseDate)} purchase as not made. Restore it from the review list's hidden items.`;
+      }),
+    acceptDifference: (symbol, addon, wealthfolio) =>
+      void run(async () => {
+        await actions.saveSettings({ ...data.settings, reconcileAck: { ...data.settings.reconcileAck, [symbol]: `${addon}|${wealthfolio}` } });
+        return `Accepted the ${symbol} difference. It comes back if either number changes.`;
       }),
     dropLink: (lot, activityId) =>
       void run(async () => {
@@ -518,12 +610,15 @@ export const describeCandidate = (c: LinkCandidate) =>
 /** Held / sold badge, the sale dates, and a warning when the shares are not in Wealthfolio. */
 export function LotStatus({ row, sync }: { row: LotRow; sync: Sync }) {
   const sales = sync.view.salesByLot.get(row.lot.key) ?? [];
-  const soldOn = [...new Set(sales.filter((s) => !s.beforeTracking).map((s) => s.sellDate))];
+  const dates = (moved: boolean) => [...new Set(sales.filter((s) => !s.beforeTracking && (s.kind === "moved") === moved).map((s) => `${fmtDate(s.sellDate)}${s.activityId ? "" : " (by hand)"}`))];
+  const soldOn = dates(false);
+  const movedOn = dates(true);
   const missing = !row.inWealthfolio && !row.lot.notTracked && !sync.view.preHistory.has(row.lot.key) && sync.activities != null;
   return (
     <div className="flex flex-col items-start gap-1">
       <Badge variant={row.holding === "held" ? "success-subtle" : "secondary"}>{holdingLabel[row.holding]}</Badge>
-      {soldOn.length ? <span className="text-muted-foreground text-xs">sold {soldOn.map(fmtDate).join(", ")}</span> : null}
+      {soldOn.length ? <span className="text-muted-foreground text-xs">sold {soldOn.join(", ")}</span> : null}
+      {movedOn.length ? <span className="text-muted-foreground text-xs">moved out {movedOn.join(", ")}</span> : null}
       {row.soldBeforeTracking ? <span className="text-muted-foreground text-xs">{fmtShares(row.soldBeforeTracking)} before tracking</span> : null}
       {row.lot.notTracked ? <Badge variant="outline">Not tracked</Badge> : null}
       {row.oversold > 0 ? (
@@ -690,6 +785,127 @@ function BeforeHistoryBody(p: {
   );
 }
 
+/** An expected ESPP purchase whose date passed: the owner enters what was actually bought. */
+function RecordPurchaseBody(p: { due: DuePurchase; onClose: () => void; onSave: (next: EsppPurchase) => Promise<void> }) {
+  const { offering, purchase } = p.due;
+  const [shares, setShares] = useState(String(purchase.shares || ""));
+  const [fmv, setFmv] = useState(purchase.purchaseFmv > 0 ? String(purchase.purchaseFmv) : "");
+  const [price, setPrice] = useState("");
+  const [errors, setErrors] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const f = parseNumber(fmv);
+  const computed = f != null && f > 0 ? esppPurchasePrice({ offeringFmv: offering.offeringFmv, purchaseFmv: f, discountPct: offering.discountPct, lookback: offering.lookback }) : null;
+
+  const save = async () => {
+    const s = parseNumber(shares);
+    const pr = price.trim() ? parseNumber(price) : computed;
+    const errs: string[] = [];
+    if (s == null || s <= 0) errs.push("Shares must be more than zero.");
+    if (f == null || f <= 0) errs.push("Purchase FMV must be more than zero.");
+    if (pr == null || pr <= 0) errs.push("Price paid must be more than zero.");
+    setErrors(errs);
+    if (errs.length) return;
+    setBusy(true);
+    try {
+      await p.onSave({ ...purchase, shares: s!, purchaseFmv: f!, price: pr!, totalPaid: Math.round(s! * pr! * 100) / 100, status: "confirmed" });
+    } catch (e) {
+      setErrors([describeError(e)]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div role="form" className="space-y-4" onKeyDown={submitOnEnter(() => void save())}>
+      <DialogHeader>
+        <DialogTitle>
+          Record the {offering.symbol} ESPP purchase on {fmtDate(purchase.purchaseDate)}
+        </DialogTitle>
+        <DialogDescription>
+          Offering {fmtDate(offering.offeringDate)}, {offering.discountPct}% discount{offering.lookback ? " with lookback" : ""}. Enter what your broker shows. This updates only the addon; adding the
+          shares to Wealthfolio is the next step in the review list.
+        </DialogDescription>
+      </DialogHeader>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Shares bought" type="number" value={shares} onChange={setShares} />
+        <Field label="Purchase FMV" type="number" value={fmv} onChange={setFmv} />
+        <Field label="Price paid per share" type="number" value={price} onChange={setPrice} placeholder={computed == null ? "" : String(computed)} hint={computed == null ? undefined : `Empty uses ${fmtPrice(computed)}`} />
+      </div>
+      <ErrorList errors={errors} />
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={p.onClose} disabled={busy}>
+          Cancel
+        </Button>
+        <Button type="button" onClick={() => void save()} disabled={busy}>
+          Save purchase
+        </Button>
+      </DialogFooter>
+    </div>
+  );
+}
+
+/** A sale or move that Wealthfolio doesn't record, e.g. shares that went to an account it doesn't follow. */
+function HandSaleBody(p: { lot: Lot; held: number; today: ISODate; onClose: () => void; onSave: (sale: SaleEvent) => Promise<void> }) {
+  const { lot } = p;
+  const [moved, setMoved] = useState(false);
+  const [date, setDate] = useState(p.today);
+  const [shares, setShares] = useState(String(p.held));
+  const [price, setPrice] = useState("");
+  const [note, setNote] = useState("");
+  const [errors, setErrors] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  const save = async () => {
+    const s = parseNumber(shares);
+    const pr = moved ? null : parseNumber(price);
+    const errs: string[] = [];
+    if (s == null) errs.push("Shares must be a number.");
+    else if (s > p.held + 1e-9) errs.push(`Only ${fmtShares(p.held)} shares of this lot are held.`);
+    if (!moved && pr == null) errs.push("Enter the sale price per share.");
+    const r = errs.length ? null : handSale(lot, { date, shares: s!, price: pr, note: note.trim() || undefined });
+    if (typeof r === "string") errs.push(r);
+    setErrors(errs);
+    if (errs.length || !r || typeof r === "string") return;
+    setBusy(true);
+    try {
+      await p.onSave(r);
+    } catch (e) {
+      setErrors([describeError(e)]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div role="form" className="space-y-4" onKeyDown={submitOnEnter(() => void save())}>
+      <DialogHeader>
+        <DialogTitle>
+          Record a {moved ? "move" : "sale"} of the {fmtDate(lot.acquired)} {lotName(lot)}
+        </DialogTitle>
+        <DialogDescription>
+          For shares that left outside the equity account, so Wealthfolio has no activity for it. {fmtShares(p.held)} {lot.symbol} held. This changes only the addon.
+        </DialogDescription>
+      </DialogHeader>
+      <SwitchField label="Moved out, not sold" checked={moved} onChange={setMoved} hint="No proceeds and no gain or loss; the shares stop counting as owned here." />
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Date" type="date" value={date} onChange={setDate} />
+        <Field label="Shares" type="number" value={shares} onChange={setShares} />
+        {moved ? null : <Field label="Sale price per share" type="number" value={price} onChange={setPrice} />}
+      </div>
+      <Field label="Note (optional)" value={note} onChange={setNote} placeholder="e.g. transferred to another broker" />
+      <ErrorList errors={errors} />
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={p.onClose} disabled={busy}>
+          Cancel
+        </Button>
+        <Button type="button" onClick={() => void save()} disabled={busy}>
+          Save
+        </Button>
+      </DialogFooter>
+    </div>
+  );
+}
+
 function PickLotsDialog(p: { sale: AccountActivity | null; view: LotsView; onClose: () => void; onSave: (sale: AccountActivity, allocations: Allocation[], writeNote: boolean) => Promise<void> }) {
   return (
     <Dialog open={p.sale != null} onOpenChange={(o) => !o && p.onClose()}>
@@ -730,9 +946,13 @@ function PickLotsBody({ sale, view, onClose, onSave }: { sale: AccountActivity; 
   return (
     <div role="form" className="space-y-4" onKeyDown={submitOnEnter(() => void save())}>
       <DialogHeader>
-        <DialogTitle>Pick lots for the {fmtDate(sale.date)} sale</DialogTitle>
+        <DialogTitle>
+          Pick lots for the {fmtDate(sale.date)} {sale.type === "TRANSFER_OUT" ? "transfer out" : "sale"}
+        </DialogTitle>
         <DialogDescription>
-          {fmtShares(sale.quantity)} {sale.symbol} sold at {fmtPrice(sale.unitPrice)}. Enter the shares taken from each vest or purchase, as chosen at your broker.
+          {sale.type === "TRANSFER_OUT"
+            ? `${fmtShares(sale.quantity)} ${sale.symbol} moved out of the account. Enter the shares taken from each vest or purchase. They stop counting as owned here, with no gain or loss.`
+            : `${fmtShares(sale.quantity)} ${sale.symbol} sold at ${fmtPrice(sale.unitPrice)}. Enter the shares taken from each vest or purchase, as chosen at your broker.`}
         </DialogDescription>
       </DialogHeader>
       {choices.length === 0 ? <Notice kind="warning">No held shares of {sale.symbol} were acquired on or before this sale.</Notice> : null}
@@ -748,7 +968,7 @@ function PickLotsBody({ sale, view, onClose, onSave }: { sale: AccountActivity; 
           />
         ))}
       </div>
-      <SwitchField label="Also add the lot note to the sale's comment in Wealthfolio" checked={writeNote} onChange={setWriteNote} hint="Changes only the comment of that sale. Off by default." />
+      <SwitchField label="Also add the lot note to the activity's comment in Wealthfolio" checked={writeNote} onChange={setWriteNote} hint="Changes only the comment of that activity. Off by default." />
       <ErrorList errors={errors} />
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose} disabled={busy}>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AccountActivity, Award, EsppOffering, SaleEvent, VestEvent } from "equity-core";
-import { loggable, lotsView, todoItems } from "../src/lotsView";
+import { heldMismatches, loggable, lotsView, todoItems } from "../src/lotsView";
 
 // SYNTHETIC data (fictional issuer "ACME").
 const vest = (id: string, vestDate: string, status: VestEvent["status"], extra: Partial<VestEvent> = {}): VestEvent => ({
@@ -66,7 +66,7 @@ describe("lotsView", () => {
     const v = lotsView({ awards: AWARDS, offerings: OFFERINGS, sales: stored }, acts, () => 100, "2026-01-01");
     expect(v.mapping!.linked.map((s) => [s.activityId, s.sourceId, s.shares])).toEqual([["sell-2", "a1", 10]]);
     expect(v.mapping!.needsMapping.map((n) => n.activity.id)).toEqual(["sell-3"]);
-    expect(v.mapped).toEqual([{ activityId: "sell-1", sellDate: "2025-12-01", sellPrice: 90, shares: 20, lots: "RSU 2025-06-15 × 20" }]);
+    expect(v.mapped).toEqual([{ activityId: "sell-1", sellDate: "2025-12-01", sellPrice: 90, shares: 20, moved: false, lots: "RSU 2025-06-15 × 20" }]);
     expect(v.held.get("rsu:a2")).toBe(50);
   });
 });
@@ -104,5 +104,58 @@ describe("changes in Wealthfolio", () => {
       ["sell-gone", "The sale is no longer in Wealthfolio"],
     ]);
     expect(todoItems(v, [], null).filter((t) => t.kind.startsWith("stale")).length).toBe(3);
+  });
+});
+
+describe("0.4", () => {
+  const early = act("w-0", "BUY", "2024-01-02", 1);
+  const data = (sales: SaleEvent[] = [], offerings: EsppOffering[] = []) => ({ awards: AWARDS, offerings, sales });
+
+  it("the link window comes from the caller", () => {
+    const acts = [early, act("w-1", "TRANSFER_IN", "2025-03-20", 70)]; // 5 days after the vest
+    expect(lotsView(data(), acts, () => 100, "2026-01-01").pending[0]!.candidates).toEqual([]);
+    const wide = lotsView(data(), acts, () => 100, "2026-01-01", { windows: { rsu: 7, espp: 10 } });
+    expect(wide.pending[0]!.candidates!.map((c) => c.activity.id)).toEqual(["w-1"]);
+  });
+
+  it("a delivery linked to deposits that add up to fewer shares is partly linked", () => {
+    const awards: Award[] = [{ ...AWARDS[0]!, vests: [vest("a1", "2025-03-15", "confirmed", { activityIds: ["w-1"] })] }];
+    const acts = [early, act("w-1", "TRANSFER_IN", "2025-03-15", 40)];
+    const v = lotsView({ awards, offerings: [], sales: [] }, acts, () => 100, "2026-01-01");
+    expect(v.partial.map((p) => [p.group.date, p.linkedShares])).toEqual([["2025-03-15", 40]]);
+    expect(todoItems(v, [], null).map((t) => t.kind)).toEqual(["partial"]);
+    const full = lotsView({ awards: [{ ...awards[0]!, vests: [vest("a1", "2025-03-15", "confirmed", { activityIds: ["w-1", "w-2"] })] }], offerings: [], sales: [] }, [...acts, act("w-2", "TRANSFER_IN", "2025-03-18", 30)], () => 100, "2026-01-01");
+    expect(full.partial).toEqual([]);
+  });
+
+  it("forecast ESPP purchases whose date passed are due, unless after the leave date", () => {
+    const purchase = (id: string, purchaseDate: string) => ({ id, purchaseDate, purchaseFmv: 0, price: 0, shares: 10, totalPaid: 0, qualifyingDate: "2027-01-01", status: "forecast" as const });
+    const offerings: EsppOffering[] = [{ id: "o1", symbol: "ACME", offeringDate: "2025-01-01", offeringFmv: 40, discountPct: 15, lookback: true, purchases: [purchase("p1", "2025-06-30"), purchase("p2", "2025-12-31"), purchase("p3", "2026-06-30")] }];
+    const v = lotsView(data([], offerings), null, () => 100, "2026-01-01", { leaveDate: "2025-10-01" });
+    expect(v.duePurchases.map((d) => d.purchase.id)).toEqual(["p1"]);
+    expect(todoItems(v, [], null).filter((t) => t.kind === "purchase").map((t) => t.key)).toEqual(["purchase:p1"]);
+  });
+
+  it("a mapped transfer out shows as moved; a SELL in its place is stale", () => {
+    const moved: SaleEvent = { id: "s-m", sourceType: "rsu", sourceId: "a2", sellDate: "2025-12-01", shares: 70, sellPrice: 0, activityId: "out-1", kind: "moved" };
+    const ok = lotsView(data([moved]), [act("w-2", "TRANSFER_IN", "2025-06-15", 70), act("out-1", "TRANSFER_OUT", "2025-12-01", 70)], () => 100, "2026-01-01");
+    expect(ok.staleSales).toEqual([]);
+    expect(ok.mapped[0]!.moved).toBe(true);
+    expect(ok.rowByKey.get("rsu:a2")!.holding).toBe("moved");
+    const changed = lotsView(data([moved]), [act("w-2", "TRANSFER_IN", "2025-06-15", 70), act("out-1", "SELL", "2025-12-01", 70)], () => 100, "2026-01-01");
+    expect(changed.staleSales.map((s) => s.activityId)).toEqual(["out-1"]);
+  });
+
+  it("held check compares linked lots with the holding, honors an accepted difference, and waits for open items", () => {
+    const acts = [act("w-1", "TRANSFER_IN", "2025-03-15", 70), act("w-2", "TRANSFER_IN", "2025-06-15", 70)];
+    const v = lotsView({ awards: [{ ...AWARDS[0]!, vests: [vest("a1", "2025-03-15", "confirmed", { activityIds: ["w-1"] }), AWARDS[0]!.vests[1]!] }], offerings: [], sales: [] }, acts, () => 100, "2026-01-01");
+    expect(heldMismatches(v, new Map([["ACME", 140]]), {})).toEqual([]);
+    const diff = heldMismatches(v, new Map([["ACME", 100]]), {});
+    expect(diff).toEqual([{ symbol: "ACME", addon: 140, wealthfolio: 100 }]);
+    expect(heldMismatches(v, new Map([["ACME", 100]]), { ACME: "140|100" })).toEqual([]);
+    expect(todoItems(v, [], null, diff).map((t) => t.kind)).toEqual(["reconcile"]);
+    // With a delivery still pending for ACME, the difference is not raised separately.
+    const pending = lotsView(data(), [act("w-0", "BUY", "2024-01-02", 1), act("w-2", "TRANSFER_IN", "2025-06-15", 70)], () => 100, "2026-01-01");
+    expect(todoItems(pending, [], null, diff).some((t) => t.kind === "reconcile")).toBe(false);
   });
 });

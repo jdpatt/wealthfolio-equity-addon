@@ -33,6 +33,8 @@ function SettingsBody({ settings: s, actions, runtime, onClose }: { settings: Se
   const [lookback, setLookback] = useState(s.esppLookback);
   const [refund, setRefund] = useState(s.esppRefundOnLeave);
   const [accountId, setAccountId] = useState(s.defaultAccountId ?? NO_ACCOUNT);
+  const [rsuWindow, setRsuWindow] = useState(String(s.linkWindowRsuDays));
+  const [esppWindow, setEsppWindow] = useState(String(s.linkWindowEsppDays));
   const [accounts, setAccounts] = useState<AccountOption[] | null>(null);
   const [accountErr, setAccountErr] = useState<string | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
@@ -61,6 +63,9 @@ function SettingsBody({ settings: s, actions, runtime, onClose }: { settings: Se
       if (!r.symbol.trim() || price == null || price < 0) errs.push(`Manual price for "${r.symbol || "(blank)"}" needs a symbol and a price of zero or more.`);
       else manualPrices[normSymbol(r.symbol)] = price;
     }
+    const rw = parseNumber(rsuWindow);
+    const ew = parseNumber(esppWindow);
+    for (const [label, n] of [["RSU", rw], ["ESPP", ew]] as const) if (n == null || n < 0 || n > 60 || !Number.isInteger(n)) errs.push(`${label} match window must be a whole number of days from 0 to 60.`);
     setErrors(errs);
     if (errs.length) return;
     const next: Settings = {
@@ -72,6 +77,8 @@ function SettingsBody({ settings: s, actions, runtime, onClose }: { settings: Se
       defaultAccountId: accountId === NO_ACCOUNT ? null : accountId,
       esppLookback: lookback,
       esppRefundOnLeave: refund,
+      linkWindowRsuDays: rw!,
+      linkWindowEsppDays: ew!,
     };
     setBusy(true);
     try {
@@ -186,6 +193,10 @@ function SettingsBody({ settings: s, actions, runtime, onClose }: { settings: Se
               onChange={setAccountId}
               hint="Only active accounts in transactions mode are listed. Shares are written there only when you click Log in the review list on the Overview tab."
             />
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Match RSU deposits within (days)" type="number" value={rsuWindow} onChange={setRsuWindow} hint="Days either side of the vest date to look for its deposit" />
+              <Field label="Match ESPP deposits within (days)" type="number" value={esppWindow} onChange={setEsppWindow} hint="Days either side of the purchase date" />
+            </div>
           </section>
         </TabsContent>
 

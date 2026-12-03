@@ -16,6 +16,7 @@ import {
   confirmVest,
   deliveryGroups,
   heldByLot,
+  handSale,
   linkCandidates,
   linkedActivityIds,
   lotSummary,
@@ -413,5 +414,31 @@ describe("review fixes", () => {
     const sell = (c: string) => allocateFromNote(act("S", "SELL", "2025-06-01", 40, 20, c), lots, heldByLot(lots, []));
     expect(sell("lot:RSU:2025-01-01=.5")).toMatchObject({ ok: false });
     expect(sell("lot:RSU:2025-01-01=abc")).toMatchObject({ ok: false, reason: expect.stringMatching(/not a share count/) });
+  });
+});
+
+describe("transfers out and sales entered by hand", () => {
+  it("a TRANSFER_OUT maps like a sale but moves the shares: no proceeds, no realized gain", () => {
+    const out = act("t1", "TRANSFER_OUT", "2025-10-01", 70, 0);
+    const m = mapSales(LOTS, [], [out]);
+    expect(m.needsMapping.map((n) => n.activity.id)).toEqual(["t1"]);
+    const sales = applyAllocation(out, [{ lotKey: "rsu:a2", shares: 70 }]);
+    expect(sales.map((s) => [s.kind, s.sellPrice, s.activityId])).toEqual([["moved", 0, "t1"]]);
+    const a2 = lotSummary(LOTS, sales, () => 100, "2025-12-01").find((r) => r.lot.key === "rsu:a2")!;
+    expect([a2.held, a2.moved, a2.sold, a2.holding, a2.realizedGain]).toEqual([0, 70, 70, "moved", 0]);
+  });
+
+  it("handSale validates and makes a record without an activity; null price means moved", () => {
+    const lot = LOTS.find((l) => l.key === "rsu:a2")!;
+    expect(handSale(lot, { date: "2025-10-01", shares: 0, price: 10 })).toMatch(/more than zero/);
+    expect(handSale(lot, { date: "2020-01-01", shares: 5, price: 10 })).toMatch(/before the lot/);
+    expect(handSale(lot, { date: "2025-10-01", shares: 5, price: -1 })).toMatch(/zero or more/);
+    const sold = handSale(lot, { date: "2025-10-01", shares: 5, price: 90, note: "other broker" });
+    const moved = handSale(lot, { date: "2025-10-01", shares: 5, price: null });
+    if (typeof sold === "string" || typeof moved === "string") throw new Error("expected records");
+    expect([sold.activityId, sold.kind, sold.sellPrice, sold.note]).toEqual([undefined, undefined, 90, "other broker"]);
+    expect([moved.kind, moved.sellPrice]).toEqual(["moved", 0]);
+    expect(sold.id).not.toEqual(moved.id);
+    expect(sold.id).toMatch(/^[A-Za-z0-9_.-]{1,64}$/);
   });
 });

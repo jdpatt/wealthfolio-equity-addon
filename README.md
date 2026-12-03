@@ -31,9 +31,9 @@ Installing a newer zip over the old one keeps your data. Uninstalling deletes it
 
 Tabs: Overview, Awards, ESPP. "Add award" and "Add ESPP" are at the top right. Settings, Data, "Review Wealthfolio items" and a link to your equity account are in the ⋮ menu.
 
-When something needs you, the Overview shows an amber banner. Review opens one list: vests to record, received shares not yet in Wealthfolio (link to an existing activity or log a transfer in), sales to map to the vests or purchases they came from, and skipped items. Each row has one main button and a ⋮ menu (snooze, skip, don't track, keep skipped). The Awards tab lists vested shares and the ESPP tab lists purchases, each with shares held, sale dates, gain and whether Wealthfolio has them.
+When something needs you, the Overview shows an amber banner. Review opens one list: vests to record, received shares not yet in Wealthfolio (link to an existing activity or log a transfer in), past ESPP purchases to record, sales and transfers out to map to the vests or purchases they came from, skipped items, and any difference between the shares tracked here and Wealthfolio's holding in the equity account. Each row has one main button and a ⋮ menu (snooze, skip, don't track, keep skipped). A vest or purchase's own ⋮ menu can also record a sale or move that Wealthfolio has no activity for. The Awards tab lists vested shares and the ESPP tab lists purchases, each with shares held, sale dates, gain and whether Wealthfolio has them.
 
-Settings: leave date, withholding election and rounding, manual prices, ESPP defaults, equity account (where your shares arrive; an active account in transactions mode). Data: export, import with preview, repair index.
+Settings: leave date, withholding election and rounding, manual prices, ESPP defaults, equity account (where your shares arrive; an active account in transactions mode) and how many days around a vest or purchase to look for its deposit. Data: export, import with preview, repair index.
 
 ## Privacy and permissions
 
@@ -42,7 +42,7 @@ Everything is stored in Wealthfolio's per-addon storage on your machine. The add
 | Permission | Why |
 |---|---|
 | `accounts.getAll` | List accounts to find holdings of your employer stock, and to pick a default account (stored only). |
-| `portfolio.getHoldings` | Find the holding that matches an award or ESPP symbol, so its quotes can be used as the share price. |
+| `portfolio.getHoldings` | Find the holding that matches an award or ESPP symbol, so its quotes can be used as the share price, and compare the equity account's shares with the ones tracked here. |
 | `quotes.getHistory` | Read the price history of a held stock for vest-date FMV and the current price. |
 | `activities.search` | Read the equity account's activities to link vests and purchases and to find sales. |
 | `activities.checkImport`, `activities.import` | Log: add a transfer in for shares you received, only when you click Log and confirm. |

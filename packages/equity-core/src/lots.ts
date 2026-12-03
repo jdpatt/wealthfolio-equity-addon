@@ -510,14 +510,16 @@ export function checkAllocation(sale: AccountActivity, allocations: readonly All
 export function applyAllocation(sale: AccountActivity, allocations: readonly Allocation[]): SaleEvent[] {
   return allocations.map((a) => {
     const [type, sourceId] = [a.lotKey.slice(0, a.lotKey.indexOf(":")) as LotType, a.lotKey.slice(a.lotKey.indexOf(":") + 1)];
+    const moved = sale.type === "TRANSFER_OUT";
     return {
       id: `s-${shortHash(sale.id)}-${shortHash(a.lotKey)}`,
       sourceType: type,
       sourceId,
       sellDate: sale.date,
       shares: a.shares,
-      sellPrice: sale.unitPrice,
+      sellPrice: moved ? 0 : sale.unitPrice,
       activityId: sale.id,
+      ...(moved ? { kind: "moved" as const } : {}),
     };
   });
 }
@@ -545,8 +547,9 @@ export interface SaleMapping {
 }
 
 /**
- * Maps the account's SELL activities that aren't linked yet, oldest first, so each sale sees what the
- * earlier ones left. Existing sales (any with an `activityId`) are kept and count against held.
+ * Maps the account's SELL and TRANSFER_OUT activities that aren't linked yet, oldest first, so each sees
+ * what the earlier ones left. Existing records (any with an `activityId`) are kept and count against held.
+ * A transfer out is recorded as moved: it leaves held without a sale price.
  */
 export function mapSales(lots: readonly Lot[], existing: readonly SaleEvent[], activities: readonly AccountActivity[]): SaleMapping {
   const symbols = new Set(lots.map((l) => l.symbol));
@@ -554,7 +557,7 @@ export function mapSales(lots: readonly Lot[], existing: readonly SaleEvent[], a
   const held = heldByLot(lots, existing);
   const linked: SaleEvent[] = [];
   const needsMapping: SaleMapping["needsMapping"] = [];
-  const sells = activities.filter((a) => a.type === "SELL" && symbols.has(a.symbol) && !done.has(a.id)).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1));
+  const sells = activities.filter((a) => (a.type === "SELL" || a.type === "TRANSFER_OUT") && symbols.has(a.symbol) && !done.has(a.id)).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1));
   for (const a of sells) {
     const r = allocateFromNote(a, lots, held);
     if (!r.ok) {
@@ -585,7 +588,7 @@ export function beforeTrackingSale(lot: Lot, shares: number): SaleEvent {
   };
 }
 
-export type LotHolding = "held" | "partly-sold" | "sold";
+export type LotHolding = "held" | "partly-sold" | "sold" | "moved";
 
 export interface LotRow {
   lot: Lot;
@@ -594,6 +597,8 @@ export interface LotRow {
   sold: number;
   soldBeforeTracking: number;
   held: number;
+  /** Shares that left the account without a sale (transfers out). Included in `sold`. */
+  moved: number;
   /** Shares recorded out beyond what the lot received (0 when consistent). */
   oversold: number;
   /** Cost of the held shares. */
@@ -623,10 +628,11 @@ export function lotSummary(lots: readonly Lot[], sales: readonly SaleEvent[], pr
     const ls = byLot.get(lot.key) ?? [];
     const sold = ls.reduce((a, s) => a + s.shares, 0);
     const held = Math.max(0, lot.shares - sold);
+    const moved = ls.reduce((a, s) => a + (s.kind === "moved" ? s.shares : 0), 0);
     let realizedGain = 0;
     let realizedOrdinary = 0;
     for (const s of ls) {
-      if (s.beforeTracking) continue;
+      if (s.beforeTracking || s.kind === "moved") continue;
       if (lot.espp) {
         const split = esppIncomeSplit({ ...lot.espp, shares: s.shares }, s.sellDate, s.sellPrice);
         realizedGain += split.totalGain;
@@ -644,6 +650,7 @@ export function lotSummary(lots: readonly Lot[], sales: readonly SaleEvent[], pr
       inWealthfolio: lot.activityIds.length > 0,
       sold,
       soldBeforeTracking: ls.reduce((a, s) => a + (s.beforeTracking ? s.shares : 0), 0),
+      moved,
       held,
       oversold: sold - lot.shares > EPS ? Math.round((sold - lot.shares) * 1e6) / 1e6 : 0,
       heldCost,
@@ -651,10 +658,31 @@ export function lotSummary(lots: readonly Lot[], sales: readonly SaleEvent[], pr
       unrealizedGain: heldValue == null ? null : roundMoney(heldValue - heldCost),
       realizedGain: roundMoney(realizedGain),
       realizedOrdinary: roundMoney(realizedOrdinary),
-      holding: held <= EPS ? "sold" : sold > EPS ? "partly-sold" : "held",
+      holding: held <= EPS ? (moved > EPS && sold - moved <= EPS ? "moved" : "sold") : sold > EPS ? "partly-sold" : "held",
       longTermDate,
       qualifyingDate,
       daysToNextMilestone: held > EPS && ahead.length > 0 ? daysBetween(today, ahead[0]!) : null,
     };
   });
+}
+
+/**
+ * A sale or move the owner enters by hand because Wealthfolio has no activity for it (sold in another
+ * account, gifted, moved to an account Wealthfolio does not track). One record per lot, date and kind.
+ */
+export function handSale(lot: Lot, r: { date: ISODate; shares: number; price: number | null; note?: string }): SaleEvent | string {
+  if (!(r.shares > 0)) return "Shares must be more than zero";
+  if (r.date < lot.acquired) return `The date is before the lot was acquired (${lot.acquired})`;
+  if (r.price != null && !(r.price >= 0)) return "Price must be zero or more";
+  const moved = r.price == null;
+  return {
+    id: `s-h-${shortHash(`${lot.key}|${r.date}|${moved ? "m" : "s"}`)}`,
+    sourceType: lot.type,
+    sourceId: lot.sourceId,
+    sellDate: r.date,
+    shares: r.shares,
+    sellPrice: r.price ?? 0,
+    ...(moved ? { kind: "moved" as const } : {}),
+    ...(r.note?.trim() ? { note: r.note.trim() } : {}),
+  };
 }

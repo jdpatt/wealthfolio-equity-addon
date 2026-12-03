@@ -41,7 +41,7 @@ describe("keys", () => {
 describe("repository basics", () => {
   it("drops settings fields that are no longer part of Settings (old taxRates/esppRates), on read and on import", async () => {
     const { kv, repo } = repoOf();
-    const legacy = { ...SETTINGS, taxRates: { statePct: 5 }, esppRates: { ordinaryPct: 32 } };
+    const legacy = { ...SETTINGS, taxRates: { statePct: 5 }, esppRates: { ordinaryPct: 32 }, priceMode: "growth", priceGrowthPctPerYear: 10, priceHaircutPct: 0 };
     await kv.set(Keys.settings, JSON.stringify(legacy));
     expect(await repo.getSettings()).toEqual(SETTINGS);
     await repo.importAll({ ...(await repo.exportAll()), settings: legacy as never });

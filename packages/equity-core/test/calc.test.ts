@@ -17,7 +17,6 @@ import {
   fmvForDate,
   forecastVest,
   latestQuote,
-  projectPrice,
   resolveCurrentPrice,
   roundMoney,
   roundShares,
@@ -38,7 +37,6 @@ import {
 } from "../src/index.js";
 import { AWARDS, OFFERINGS, QUOTES, SALES, SETTINGS, TODAY, allVests } from "./fixture.js";
 
-const flat = { priceMode: "flat", priceGrowthPctPerYear: 0, priceHaircutPct: 0 } as const;
 
 function lotOf(o: EsppOffering, p: EsppPurchase): EsppLot {
   return {
@@ -105,18 +103,11 @@ describe("pricing", () => {
     expect(resolveCurrentPrice([], undefined).source).toBe("none");
     expect(resolveCurrentPrice(QUOTES, 12).source).toBe("quote");
   });
-  it("price modes (golden)", () => {
-    // growth 10%/yr over exactly 365 days: 55 x 1.10 = 60.5 ; haircut 10%: 55 x 0.9 = 49.5
-    expect(projectPrice(55, { ...flat, priceMode: "growth", priceGrowthPctPerYear: 10 }, "2026-06-15", "2027-06-15")).toBe(60.5);
-    expect(projectPrice(55, { ...flat, priceMode: "haircut", priceHaircutPct: 10 }, "2026-06-15", "2027-06-15")).toBe(49.5);
-    expect(projectPrice(55, flat, "2026-06-15", "2027-06-15")).toBe(55);
-    expect(projectPrice(55, { ...flat, priceMode: "haircut", priceHaircutPct: 10 }, "2026-06-15", "2026-06-01")).toBe(55); // past: untouched
-  });
-  it("fmvForDate: history for past, projected for future, manual otherwise", () => {
-    expect(fmvForDate({ date: "2026-05-15", today: TODAY, quotes: QUOTES, adjust: flat })).toEqual({ fmv: 52, source: "history" });
-    expect(fmvForDate({ date: "2026-08-15", today: TODAY, quotes: QUOTES, adjust: flat })).toEqual({ fmv: 55, source: "projected" });
-    expect(fmvForDate({ date: "2026-08-15", today: TODAY, quotes: [], manualPrice: 10, adjust: flat })).toEqual({ fmv: 10, source: "manual" });
-    expect(fmvForDate({ date: "2026-08-15", today: TODAY, quotes: [], adjust: flat }).fmv).toBeNull();
+  it("fmvForDate: history for past, current price for future, manual otherwise", () => {
+    expect(fmvForDate({ date: "2026-05-15", today: TODAY, quotes: QUOTES })).toEqual({ fmv: 52, source: "history" });
+    expect(fmvForDate({ date: "2026-08-15", today: TODAY, quotes: QUOTES })).toEqual({ fmv: 55, source: "current" });
+    expect(fmvForDate({ date: "2026-08-15", today: TODAY, quotes: [], manualPrice: 10 })).toEqual({ fmv: 10, source: "manual" });
+    expect(fmvForDate({ date: "2026-08-15", today: TODAY, quotes: [] }).fmv).toBeNull();
   });
 });
 
@@ -136,7 +127,7 @@ describe("rsu", () => {
   it("fixture FMVs derive from the quote history", () => {
     for (const [id, expected] of [["v1", 40], ["v2", 52], ["v3", 43]] as const) {
       const v = allVests().find((x) => x.id === id)!;
-      expect(fmvForDate({ date: v.vestDate, today: TODAY, quotes: QUOTES, adjust: flat }).fmv).toBe(expected);
+      expect(fmvForDate({ date: v.vestDate, today: TODAY, quotes: QUOTES }).fmv).toBe(expected);
     }
   });
   it("rate stack: ordinary case (golden)", () => {

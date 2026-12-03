@@ -3,7 +3,7 @@
   "name": "Equity Compensation",
   "version": "0.2.0",
   "description": "RSU vest forecasts and ESPP planning. Read-only in v1: it never creates or changes Wealthfolio activities.",
-  "author": "local",
+  "author": "David Patterson",
   "main": "dist/addon.js",
   "sdkVersion": "3.13.1",
   "minWealthfolioVersion": "3.13.0",

@@ -35,7 +35,6 @@ export function roundShares(x: number, rule: RoundingRule): number {
 }
 
 // ---------------------------------------------------------------- config
-export type PriceMode = "flat" | "growth" | "haircut";
 
 export interface TaxRates {
   federalSupplementalPct: number; // up to the threshold
@@ -74,9 +73,6 @@ export interface Settings {
   leaveDate: ISODate | null;
   withholdElectionPct: number;
   roundingRule: RoundingRule;
-  priceMode: PriceMode;
-  priceGrowthPctPerYear: number;
-  priceHaircutPct: number;
   manualPrices: Record<string, number>; // by symbol
   defaultAccountId: string | null;
   esppLookback: boolean; // default for new offerings
@@ -87,9 +83,6 @@ export const DEFAULT_SETTINGS: Settings = {
   leaveDate: null,
   withholdElectionPct: 22,
   roundingRule: "nearest",
-  priceMode: "flat",
-  priceGrowthPctPerYear: 0,
-  priceHaircutPct: 0,
   manualPrices: {},
   defaultAccountId: null,
   esppLookback: true,

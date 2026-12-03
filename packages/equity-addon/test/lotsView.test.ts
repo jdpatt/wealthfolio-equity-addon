@@ -89,3 +89,20 @@ describe("not tracked and the review list", () => {
     expect(items.map((t) => ("date" in t ? t.date : null))).toEqual([null, "2025-12-01", "2025-03-15", "2025-09-15"]);
   });
 });
+
+describe("changes in Wealthfolio", () => {
+  it("flags a link to a missing activity and a mapped sale that was deleted or changed", () => {
+    const sales: SaleEvent[] = [
+      { id: "s1", sourceType: "rsu", sourceId: "a1", sellDate: "2025-08-01", shares: 70, sellPrice: 90, activityId: "sell-gone" },
+      { id: "s2", sourceType: "rsu", sourceId: "a2", sellDate: "2025-09-01", shares: 70, sellPrice: 90, activityId: "sell-changed" },
+    ];
+    const acts = [act("x", "TRANSFER_IN", "2025-01-01", 5), act("sell-changed", "SELL", "2025-09-01", 60)];
+    const v = lotsView({ awards: AWARDS, offerings: OFFERINGS, sales }, acts, () => 100, "2026-01-01");
+    expect(v.staleLinks.map((s) => [s.lot.key, s.activityId])).toEqual([["rsu:a2", "w-2"]]);
+    expect(v.staleSales.map((s) => [s.activityId, s.reason])).toEqual([
+      ["sell-changed", "Wealthfolio now shows 60 shares; 70 are mapped"],
+      ["sell-gone", "The sale is no longer in Wealthfolio"],
+    ]);
+    expect(todoItems(v, [], null).filter((t) => t.kind.startsWith("stale")).length).toBe(3);
+  });
+});

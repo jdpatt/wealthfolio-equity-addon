@@ -2,6 +2,23 @@
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.1] - 2026-12-03
+
+### Fixed
+- Editing an ESPP offering dropped its purchases' Wealthfolio links and "not tracked" flags, so they could be logged a second time.
+- "Mark as received" on a skipped vest used the stored estimate (possibly $0) as cost; it now asks for the actuals. A skipped ESPP purchase shows its values to confirm first.
+- The opening position counted same-day deliveries of later vests and activities already linked to later lots.
+- A before-history answer could leave fewer shares than later sales already used. It is now refused, and any lot with more shares out than received is flagged.
+- Not-tracked vests and purchases from before the account's history were forced into that settlement.
+- An ESPP lot note could pick the wrong offering when two purchases shared a date and price; it now asks you to pick.
+- Lot note values such as `=0` or `=abc` were read as "all shares"; they are now refused. `=.5` is half a share.
+- Moving a vest or purchase into another year stored its "sold before tracking" record twice.
+- One-click Link linked to a partial or larger activity. It now needs a single exact match; otherwise you choose.
+
+### Added
+- Review items for links to activities no longer in the equity account and for mapped sales deleted or changed in Wealthfolio.
+- Link picker for a delivery, nearest date first.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added

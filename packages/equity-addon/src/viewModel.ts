@@ -720,6 +720,8 @@ export function formToOffering(form: EsppForm, existing: EsppOffering | null, id
   if (discount == null || discount < 0 || discount >= 100) errors.push("Discount must be from 0 to under 100.");
   const purchases: EsppPurchase[] = [];
   const seen = new Set<string>();
+  // Fields the form does not edit (Wealthfolio links, not-tracked flag) carry over by purchase id.
+  const prior = new Map((existing?.purchases ?? []).map((p) => [p.id, p]));
   form.purchases.forEach((row, i) => {
     const n = i + 1;
     const fmv = parseNumber(row.purchaseFmv);
@@ -737,6 +739,7 @@ export function formToOffering(form: EsppForm, existing: EsppOffering | null, id
       return;
     }
     purchases.push({
+      ...prior.get(row.id),
       id: row.id,
       purchaseDate: row.purchaseDate,
       purchaseFmv: fmv,

@@ -319,20 +319,39 @@ export interface BeforeHistory {
   start: ISODate;
   /** Lots acquired before `start`, oldest first. */
   lots: Lot[];
-  /** Transfers in / buys on `start` that bring in shares of those lots (an opening position). */
+  /**
+   * Transfers in / buys on `start` that bring in shares of those lots (an opening position). Excludes
+   * activities linked to later lots and same-day exact deliveries of later lots.
+   */
   opening: AccountActivity[];
   openingShares: number;
 }
 
-/** Per symbol: the lots that predate the account's history and the opening activities that hold them. */
+/**
+ * Per symbol: the lots that predate the account's history and the opening activities that hold them.
+ * Not-tracked lots are left out: their shares are held elsewhere.
+ */
 export function beforeHistory(lots: readonly Lot[], activities: readonly AccountActivity[]): BeforeHistory[] {
   const out: BeforeHistory[] = [];
-  for (const symbol of new Set(lots.map((l) => l.symbol))) {
+  const tracked = lots.filter((l) => !l.notTracked);
+  for (const symbol of new Set(tracked.map((l) => l.symbol))) {
     const start = historyStart(activities, symbol);
     if (!start) continue;
-    const early = lots.filter((l) => l.symbol === symbol && l.acquired < start);
+    const early = tracked.filter((l) => l.symbol === symbol && l.acquired < start);
     if (early.length === 0) continue;
-    const opening = activities.filter((a) => a.symbol === symbol && a.date === start && (a.type === "TRANSFER_IN" || a.type === "BUY"));
+    const later = tracked.filter((l) => l.symbol === symbol && l.acquired >= start);
+    const laterLinked = new Set(later.flatMap((l) => l.activityIds));
+    const sameDay = new Map<number, number>(); // quantity -> later unlinked deliveries on `start` with that many shares
+    for (const g of deliveryGroups(later.filter((l) => l.activityIds.length === 0 && l.acquired === start))) sameDay.set(g.shares, (sameDay.get(g.shares) ?? 0) + 1);
+    const opening = activities.filter((a) => {
+      if (a.symbol !== symbol || a.date !== start || !(a.type === "TRANSFER_IN" || a.type === "BUY") || laterLinked.has(a.id)) return false;
+      const n = sameDay.get(a.quantity) ?? 0;
+      if (n > 0) {
+        sameDay.set(a.quantity, n - 1);
+        return false;
+      }
+      return true;
+    });
     out.push({ symbol, start, lots: early, opening, openingShares: opening.reduce((a, x) => a + x.quantity, 0) });
   }
   return out;
@@ -352,11 +371,18 @@ export interface SettlePlan {
  * to "which lots made up the opening position"; it must add up to the opening shares. The rest of each
  * lot is recorded as sold or moved before tracking. Returns a reason instead when the answer is invalid.
  */
-export function settleBeforeHistory(b: BeforeHistory, heldAtStart: ReadonlyMap<string, number>): SettlePlan | string {
+export function settleBeforeHistory(
+  b: BeforeHistory,
+  heldAtStart: ReadonlyMap<string, number>,
+  /** Per lot key: shares already mapped to sales after the start (they must have been held then). */
+  mappedSold: ReadonlyMap<string, number> = new Map(),
+): SettlePlan | string {
   let total = 0;
   for (const l of b.lots) {
     const h = heldAtStart.get(l.key) ?? 0;
     if (!(h >= 0) || h > l.shares + EPS) return `The ${l.acquired} lot has only ${l.shares} shares`;
+    const m = mappedSold.get(l.key) ?? 0;
+    if (h + EPS < m) return `The ${l.acquired} lot has ${m} shares mapped to later sales, so at least ${m} were held at the start`;
     total += h;
   }
   if (Math.abs(total - b.openingShares) > EPS) return `Lots add up to ${total} shares; the opening position has ${b.openingShares}`;
@@ -376,9 +402,12 @@ export interface LotNoteToken {
   type: LotType;
   date: ISODate;
   shares?: number;
+  /** Text after "=" that is not a positive share count (the note is then not used). */
+  badValue?: string;
 }
 
-const NOTE_RE = /\blot:(rsu|espp):(\d{4}-\d{2}-\d{2})(?:=(\d+(?:\.\d+)?))?/gi;
+const NOTE_RE = /\blot:(rsu|espp):(\d{4}-\d{2}-\d{2})(?:=([^\s,;]*))?/gi;
+const SHARES_RE = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
 
 /** Tokens like `lot:RSU:2026-09-16=229` in a SELL comment. Case-insensitive; other text is ignored. */
 export function parseLotNote(comment: string | null | undefined): LotNoteToken[] {
@@ -386,7 +415,10 @@ export function parseLotNote(comment: string | null | undefined): LotNoteToken[]
   const out: LotNoteToken[] = [];
   for (const m of comment.matchAll(NOTE_RE)) {
     const t: LotNoteToken = { type: m[1]!.toLowerCase() as LotType, date: m[2]! };
-    if (m[3] !== undefined) t.shares = Number(m[3]);
+    if (m[3] !== undefined) {
+      if (SHARES_RE.test(m[3]) && Number(m[3]) > 0) t.shares = Number(m[3]);
+      else t.badValue = m[3];
+    }
     out.push(t);
   }
   return out;
@@ -418,6 +450,8 @@ export type AllocationResult = { ok: true; allocations: Allocation[] } | { ok: f
 export function allocateFromNote(sale: AccountActivity, lots: readonly Lot[], held: ReadonlyMap<string, number>): AllocationResult {
   const tokens = parseLotNote(sale.comment);
   if (tokens.length === 0) return { ok: false, reason: "No lot note" };
+  const bad = tokens.find((t) => t.badValue !== undefined);
+  if (bad) return { ok: false, reason: `Lot note "=${bad.badValue}" is not a share count` };
   if (tokens.length > 1 && tokens.some((t) => t.shares === undefined))
     return { ok: false, reason: "With more than one lot, each lot needs =shares" };
   const wanted = tokens.map((t) => ({ ...t, shares: t.shares ?? sale.quantity }));
@@ -432,6 +466,8 @@ export function allocateFromNote(sale: AccountActivity, lots: readonly Lot[], he
     if (cands.length === 0) return { ok: false, reason: `No ${label} lot` };
     if (t.date > sale.date) return { ok: false, reason: `${label} lot is after the sale` };
     if (cands.some((l) => Math.abs(l.cost - cands[0]!.cost) > EPS)) return { ok: false, reason: `${label} lots have different costs; pick by hand` };
+    // ESPP purchases from different offerings differ in qualifying date and ordinary income even at one price.
+    if (t.type === "espp" && new Set(cands.map((l) => l.parentId)).size > 1) return { ok: false, reason: `${label} matches purchases from more than one offering; pick by hand` };
     let need = t.shares;
     for (const l of [...cands].sort((x, y) => (left.get(y.key) ?? 0) - (left.get(x.key) ?? 0) || (x.key < y.key ? -1 : 1))) {
       const take = Math.min(need, left.get(l.key) ?? 0);
@@ -558,6 +594,8 @@ export interface LotRow {
   sold: number;
   soldBeforeTracking: number;
   held: number;
+  /** Shares recorded out beyond what the lot received (0 when consistent). */
+  oversold: number;
   /** Cost of the held shares. */
   heldCost: number;
   heldValue: number | null;
@@ -607,6 +645,7 @@ export function lotSummary(lots: readonly Lot[], sales: readonly SaleEvent[], pr
       sold,
       soldBeforeTracking: ls.reduce((a, s) => a + (s.beforeTracking ? s.shares : 0), 0),
       held,
+      oversold: sold - lot.shares > EPS ? Math.round((sold - lot.shares) * 1e6) / 1e6 : 0,
       heldCost,
       heldValue,
       unrealizedGain: heldValue == null ? null : roundMoney(heldValue - heldCost),

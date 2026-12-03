@@ -76,6 +76,22 @@ export interface LotsView {
   skipped: SkippedItem[];
   /** Past vests and purchases the owner chose not to track in Wealthfolio (shown so they can be restored). */
   notTracked: SkippedItem[];
+  /** Links to activities no longer in the equity account (deleted, or the account changed). Empty until read. */
+  staleLinks: StaleLink[];
+  /** Mapped sales whose SELL was deleted or changed in Wealthfolio. Empty until read. */
+  staleSales: StaleSale[];
+}
+
+export interface StaleLink {
+  lot: Lot;
+  activityId: string;
+}
+
+export interface StaleSale {
+  activityId: string;
+  sellDate: ISODate;
+  shares: number;
+  reason: string;
 }
 
 export function lotsView(
@@ -122,7 +138,27 @@ export function lotsView(
   const early = activities ? beforeHistory(lots, activities) : [];
   const preHistory = new Set(early.flatMap((b) => b.lots.map((l) => l.key)));
   const settledKeys = new Set(data.sales.filter((s) => s.beforeTracking).map((s) => `${s.sourceType}:${s.sourceId}`));
-  const pending = pendingGroups(lots.filter((l) => !preHistory.has(l.key))).map((group) => ({ group, candidates: activities ? linkCandidates(group, activities, linked) : null }));
+  // An opening position belongs to the lots before the account's history, never to a later delivery.
+  const taken = new Set([...linked, ...early.flatMap((b) => b.opening.map((a) => a.id))]);
+  const pending = pendingGroups(lots.filter((l) => !preHistory.has(l.key))).map((group) => ({ group, candidates: activities ? linkCandidates(group, activities, taken) : null }));
+
+  const byActivity = new Map((activities ?? []).map((a) => [a.id, a]));
+  const staleLinks: StaleLink[] = activities ? lots.flatMap((lot) => lot.activityIds.filter((id) => !byActivity.has(id)).map((activityId) => ({ lot, activityId }))) : [];
+  const staleSales: StaleSale[] = activities
+    ? mapped.flatMap((m) => {
+        const a = byActivity.get(m.activityId);
+        const reason = !a
+          ? "The sale is no longer in Wealthfolio"
+          : a.type !== "SELL"
+            ? `The activity is now a ${a.type}`
+            : Math.abs(a.quantity - m.shares) > 1e-6
+              ? `Wealthfolio now shows ${a.quantity} shares; ${m.shares} are mapped`
+              : a.date !== m.sellDate
+                ? `Wealthfolio now dates it ${a.date}`
+                : null;
+        return reason ? [{ activityId: m.activityId, sellDate: m.sellDate, shares: m.shares, reason }] : [];
+      })
+    : [];
 
   const rows = lotSummary(lots, data.sales, priceOf, today);
   const salesByLot = new Map<string, SaleEvent[]>();
@@ -145,6 +181,8 @@ export function lotsView(
     mapped,
     skipped,
     notTracked: items.filter(isNotTracked),
+    staleLinks,
+    staleSales,
   };
 }
 
@@ -155,7 +193,9 @@ export type TodoItem =
   | { kind: "history"; key: string; date: ISODate; symbol: string; before: BeforeHistory }
   | { kind: "delivery"; key: string; date: ISODate; symbol: string; pending: PendingItem }
   | { kind: "sale"; key: string; date: ISODate; symbol: string; activity: AccountActivity; reason: string }
-  | { kind: "skipped"; key: string; date: ISODate; symbol: string; item: SkippedItem };
+  | { kind: "skipped"; key: string; date: ISODate; symbol: string; item: SkippedItem }
+  | { kind: "stale-link"; key: string; date: ISODate; symbol: string; stale: StaleLink }
+  | { kind: "stale-sale"; key: string; date: ISODate; symbol: string; stale: StaleSale };
 
 /**
  * Everything needing the owner, as one list: account setup, vests to record, lots before the account's
@@ -166,6 +206,14 @@ export function todoItems(view: LotsView, awaiting: readonly { award: Award; ves
   return [
     ...(accountProblem ? [{ kind: "setup" as const, key: "setup", text: accountProblem }] : []),
     ...byDate(awaiting.map(({ award, vest }) => ({ kind: "vesting" as const, key: `vesting:${vest.id}`, date: vest.vestDate, symbol: award.symbol, award, vest }))),
+    ...view.staleLinks.map((stale) => ({ kind: "stale-link" as const, key: `stale-link:${stale.lot.key}:${stale.activityId}`, date: stale.lot.acquired, symbol: stale.lot.symbol, stale })),
+    ...view.staleSales.map((stale) => ({
+      kind: "stale-sale" as const,
+      key: `stale-sale:${stale.activityId}`,
+      date: stale.sellDate,
+      symbol: view.lots.find((l) => (view.salesByLot.get(l.key) ?? []).some((s) => s.activityId === stale.activityId))?.symbol ?? "",
+      stale,
+    })),
     ...view.beforeHistory.filter((b) => !b.settled).map((before) => ({ kind: "history" as const, key: `history:${before.symbol}`, date: before.start, symbol: before.symbol, before })),
     ...byDate([
       ...view.pending.map((pending) => ({ kind: "delivery" as const, key: `delivery:${pending.group.id}`, date: pending.group.date, symbol: pending.group.symbol, pending })),

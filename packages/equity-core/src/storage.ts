@@ -350,13 +350,22 @@ export class EquityRepository {
     return out;
   }
 
-  /** Inserts or replaces many sales by id, writing each year touched once. */
+  /**
+   * Inserts or replaces many sales by id, writing each year touched once. A sale whose date moved to
+   * another year is removed from the old year, so an id is never stored twice.
+   */
   async upsertSales(sales: readonly SaleEvent[]): Promise<void> {
+    if (sales.length === 0) return;
     const byYear = new Map<number, SaleEvent[]>();
     for (const s of sales) byYear.set(yearOf(s.sellDate), [...(byYear.get(yearOf(s.sellDate)) ?? []), s]);
-    for (const [year, batch] of byYear) {
-      const ids = new Set(batch.map((s) => s.id));
-      const all = [...(await this.getSales(year)).filter((s) => !ids.has(s.id)), ...batch];
+    const ids = new Set(sales.map((s) => s.id));
+    const indexed = Object.keys((await this.getIndex()).saleChunks).map(Number);
+    for (const year of new Set([...indexed, ...byYear.keys()])) {
+      const before = await this.getSales(year);
+      const batch = byYear.get(year) ?? [];
+      const kept = before.filter((s) => !ids.has(s.id));
+      if (batch.length === 0 && kept.length === before.length) continue;
+      const all = [...kept, ...batch];
       all.sort((a, b) => (a.sellDate < b.sellDate ? -1 : a.sellDate > b.sellDate ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       await this.saveSales(year, all);
     }

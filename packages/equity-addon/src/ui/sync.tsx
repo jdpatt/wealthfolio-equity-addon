@@ -83,6 +83,12 @@ export interface Sync {
   skipVest(award: Award, vest: VestEvent): void;
   editBeforeHistory(symbol: string): void;
   linkGroup(g: DeliveryGroup, c: LinkCandidate): void;
+  /** Opens the link picker for a delivery (all transfers in and buys of its symbol). */
+  chooseLink(g: DeliveryGroup): void;
+  /** Removes a link to an activity that is no longer in the equity account. */
+  dropLink(lot: Lot, activityId: string): void;
+  /** Removes the sale records of one Wealthfolio SELL; it is offered for mapping again if it still exists. */
+  unmapSale(activityId: string, sellDate: ISODate): void;
   log(groups: DeliveryGroup[]): void;
   pickLots(sale: AccountActivity): void;
   markReceived(it: SkippedItem): void;
@@ -113,9 +119,10 @@ export function useSync(p: {
   const [reviewOpen, setReviewOpen] = useState(false);
   const [confirmLog, setConfirmLog] = useState<DeliveryGroup[] | null>(null);
   const [pick, setPick] = useState<AccountActivity | null>(null);
-  const [linkLot, setLinkLot] = useState<Lot | null>(null);
+  const [linkTarget, setLinkTarget] = useState<LinkTarget | null>(null);
   const [record, setRecord] = useState<{ award: Award; vest: VestEvent } | null>(null);
   const [historyOf, setHistoryOf] = useState<string | null>(null);
+  const [receive, setReceive] = useState<SkippedItem | null>(null);
 
   const loaded = p.data != null;
   const accountId = data.settings.defaultAccountId;
@@ -226,7 +233,7 @@ export function useSync(p: {
     for (const s of view.salesByLot.get(lot.key) ?? []) if (s.activityId && !s.beforeTracking) sold.set(s.activityId, s.sellDate);
     const name = `${fmtDate(lot.acquired)} ${lotName(lot)}`;
     return [
-      ...(activities ? [{ label: "Link to a Wealthfolio activity...", icon: Icons.Link, onClick: () => setLinkLot(lot) }] : []),
+      ...(activities ? [{ label: "Link to a Wealthfolio activity...", icon: Icons.Link, onClick: () => setLinkTarget(targetOfLot(lot)) }] : []),
       ...lot.activityIds.map((id) => {
         const a = byId.get(id);
         return {
@@ -247,7 +254,7 @@ export function useSync(p: {
           }),
       })),
       ...(view.preHistory.has(lot.key) ? [{ label: "Edit shares held when the account's history starts...", onClick: () => setHistoryOf(lot.symbol) }] : []),
-      ...(lot.activityIds.length === 0 && !view.preHistory.has(lot.key)
+      ...(lot.activityIds.length === 0 && !(view.salesByLot.get(lot.key) ?? []).some((s) => s.beforeTracking)
         ? [
             lot.notTracked
               ? { label: "Track in Wealthfolio again", onClick: () => setNotTracked([lot.key], false, `The ${name}`) }
@@ -296,14 +303,14 @@ export function useSync(p: {
       </AlertDialog>
 
       <LinkDialog
-        lot={linkLot}
+        target={linkTarget}
         activities={activities ?? []}
-        onClose={() => setLinkLot(null)}
-        onLink={(lot, a) =>
+        onClose={() => setLinkTarget(null)}
+        onLink={(t, a) =>
           void run(async () => {
-            await actions.applyLotChanges({ link: [{ lotKeys: [lot.key], activityId: a.id }] });
-            setLinkLot(null);
-            return `Linked the ${fmtDate(lot.acquired)} ${lotName(lot)} to ${describeActivity(a)}.`;
+            await actions.applyLotChanges({ link: [{ lotKeys: t.keys, activityId: a.id }] });
+            setLinkTarget(null);
+            return `Linked the ${t.title} to ${describeActivity(a)}.`;
           })
         }
       />
@@ -346,6 +353,37 @@ export function useSync(p: {
         </DialogContent>
       </Dialog>
 
+      <AlertDialog open={receive != null} onOpenChange={(o) => !o && setReceive(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Mark this ESPP purchase as received?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {receive?.purchase
+                ? `${fmtShares(receive.purchase.shares)} ${receive.symbol} bought ${fmtDate(receive.purchase.purchaseDate)} at ${fmtPrice(receive.purchase.price)} (purchase FMV ${fmtPrice(receive.purchase.purchaseFmv)}). If your broker shows other values, cancel and edit the offering on the ESPP tab first. This changes only the addon.`
+                : ""}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={busy}
+              onClick={(e) => {
+                e.preventDefault();
+                const it = receive;
+                if (!it?.offering || !it.purchase) return;
+                void run(async () => {
+                  await actions.saveOffering({ ...it.offering!, purchases: it.offering!.purchases.map((x) => (x.id === it.purchase!.id ? { ...x, status: "confirmed" as const } : x)) });
+                  setReceive(null);
+                  return `Marked the ${fmtDate(it.date)} purchase as received.`;
+                });
+              }}
+            >
+              Mark as received
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       <Dialog open={historyItem != null} onOpenChange={(o) => !o && setHistoryOf(null)}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
           {historyItem ? (
@@ -354,7 +392,9 @@ export function useSync(p: {
               startHeld={new Map(view.rows.map((r) => [r.lot.key, r.lot.shares - r.soldBeforeTracking]))}
               onClose={() => setHistoryOf(null)}
               onSave={async (h) => {
-                const plan = settleBeforeHistory(historyItem, h);
+                const mapped = new Map<string, number>();
+                for (const x of data.sales) if (!x.beforeTracking) mapped.set(`${x.sourceType}:${x.sourceId}`, (mapped.get(`${x.sourceType}:${x.sourceId}`) ?? 0) + x.shares);
+                const plan = settleBeforeHistory(historyItem, h, mapped);
                 if (typeof plan === "string") throw new Error(plan);
                 await actions.applyLotChanges(plan);
                 setHistoryOf(null);
@@ -400,15 +440,32 @@ export function useSync(p: {
         await actions.applyLotChanges({ link: [{ lotKeys: g.lots.map((l) => l.key), activityId: c.activity.id }] });
         return `Linked ${fmtDate(g.date)} to the existing Wealthfolio activity.`;
       }),
+    chooseLink: (g) =>
+      setLinkTarget({
+        keys: g.lots.map((l) => l.key),
+        symbol: g.symbol,
+        date: g.date,
+        shares: g.shares,
+        title: `${fmtDate(g.date)} ${g.type === "espp" ? "ESPP purchase" : "vest"}`,
+        exclude: [],
+      }),
+    dropLink: (lot, activityId) =>
+      void run(async () => {
+        await actions.applyLotChanges({ unlink: [{ lotKeys: [lot.key], activityId }] });
+        return `Removed the link from the ${fmtDate(lot.acquired)} ${lotName(lot)}. Link or log it again from the review list.`;
+      }),
+    unmapSale: (activityId, sellDate) =>
+      void run(async () => {
+        await actions.unmapSale(activityId, sellDate);
+        return `Removed the mapping of the ${fmtDate(sellDate)} sale. If the sale is still in Wealthfolio, map it again from the review list.`;
+      }),
     log: setConfirmLog,
     pickLots: setPick,
-    markReceived: (it) =>
-      void run(async () => {
-        if (it.award && it.vest) await actions.replaceVest(it.award.id, it.vest.id, confirmVest(it.vest));
-        else if (it.offering && it.purchase)
-          await actions.saveOffering({ ...it.offering, purchases: it.offering.purchases.map((x) => (x.id === it.purchase!.id ? { ...x, status: "confirmed" as const } : x)) });
-        return `Marked the ${fmtDate(it.date)} ${it.type === "RSU" ? "vest" : "purchase"} as received.`;
-      }),
+    // A vest needs its actuals (the stored estimates may be stale or zero); a purchase shows its values first.
+    markReceived: (it) => {
+      if (it.award && it.vest) setRecord({ award: it.award, vest: it.vest });
+      else setReceive(it);
+    },
     setNotTracked,
     lotActions,
     dialogs,
@@ -430,6 +487,26 @@ function accountProblem(a: AccountState): string | null {
 
 const lotName = (lot: Lot) => (lot.type === "espp" ? "ESPP purchase" : "vest");
 
+/** What a link is made for: one lot, or every lot of a delivery. */
+interface LinkTarget {
+  keys: string[];
+  symbol: string;
+  date: ISODate;
+  shares: number;
+  title: string;
+  /** Activities already linked (not offered again). */
+  exclude: readonly string[];
+}
+
+const targetOfLot = (lot: Lot): LinkTarget => ({
+  keys: [lot.key],
+  symbol: lot.symbol,
+  date: lot.acquired,
+  shares: lot.shares,
+  title: `${fmtDate(lot.acquired)} ${lotName(lot)}`,
+  exclude: lot.activityIds,
+});
+
 export const describeActivity = (a: AccountActivity) =>
   `${a.type === "BUY" ? "Buy" : a.type === "TRANSFER_IN" ? "Transfer in" : a.type} ${fmtDate(a.date)}, ${fmtShares(a.quantity)} sh at ${fmtPrice(a.unitPrice)}${a.comment ? ` (${a.comment})` : ""}`;
 
@@ -449,6 +526,12 @@ export function LotStatus({ row, sync }: { row: LotRow; sync: Sync }) {
       {soldOn.length ? <span className="text-muted-foreground text-xs">sold {soldOn.map(fmtDate).join(", ")}</span> : null}
       {row.soldBeforeTracking ? <span className="text-muted-foreground text-xs">{fmtShares(row.soldBeforeTracking)} before tracking</span> : null}
       {row.lot.notTracked ? <Badge variant="outline">Not tracked</Badge> : null}
+      {row.oversold > 0 ? (
+        <span className="text-destructive inline-flex items-center gap-1 text-xs">
+          <Icons.AlertTriangle className="size-3.5" aria-hidden="true" />
+          {fmtShares(row.oversold)} more sold than received
+        </span>
+      ) : null}
       {missing ? (
         <span className="text-warning inline-flex items-center gap-1 text-xs">
           <Icons.AlertTriangle className="size-3.5" aria-hidden="true" />
@@ -485,7 +568,7 @@ function RecordVestBody(p: { award: Award; vest: VestEvent; pricing: PricingCtx;
     const w = parseNumber(withheld);
     const errs: string[] = [];
     if (s == null || s < 0) errs.push("Actual shares must be zero or more.");
-    if (f == null || f < 0) errs.push("FMV must be zero or more.");
+    if (f == null || f <= 0) errs.push("FMV must be more than zero.");
     if (w == null || w < 0) errs.push("Withheld shares must be zero or more.");
     if (s != null && w != null && w > s) errs.push("Withheld shares cannot exceed actual shares.");
     setErrors(errs);
@@ -679,31 +762,35 @@ function PickLotsBody({ sale, view, onClose, onSave }: { sale: AccountActivity; 
   );
 }
 
-/** Links one lot to any transfer in or buy of its symbol, e.g. an "Opening position" that holds several lots. */
-function LinkDialog({ lot, activities, onClose, onLink }: { lot: Lot | null; activities: readonly AccountActivity[]; onClose: () => void; onLink: (lot: Lot, a: AccountActivity) => void }) {
-  const choices = lot
-    ? activities.filter((a) => a.symbol === lot.symbol && (a.type === "TRANSFER_IN" || a.type === "BUY") && !lot.activityIds.includes(a.id)).sort((a, b) => (a.date < b.date ? -1 : 1))
+/**
+ * Links a lot or delivery to any transfer in or buy of its symbol, nearest date first, e.g. an "Opening
+ * position" that holds several lots, or a deposit that arrived days later.
+ */
+function LinkDialog({ target, activities, onClose, onLink }: { target: LinkTarget | null; activities: readonly AccountActivity[]; onClose: () => void; onLink: (t: LinkTarget, a: AccountActivity) => void }) {
+  const day = (d: string) => Date.UTC(Number(d.slice(0, 4)), Number(d.slice(5, 7)) - 1, Number(d.slice(8, 10)));
+  const choices = target
+    ? activities
+        .filter((a) => a.symbol === target.symbol && (a.type === "TRANSFER_IN" || a.type === "BUY") && !target.exclude.includes(a.id))
+        .sort((a, b) => Math.abs(day(a.date) - day(target.date)) - Math.abs(day(b.date) - day(target.date)))
     : [];
   return (
-    <Dialog open={lot != null} onOpenChange={(o) => !o && onClose()}>
+    <Dialog open={target != null} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
-        {lot ? (
+        {target ? (
           <div className="space-y-4">
             <DialogHeader>
-              <DialogTitle>
-                Link the {fmtDate(lot.acquired)} {lotName(lot)}
-              </DialogTitle>
+              <DialogTitle>Link the {target.title}</DialogTitle>
               <DialogDescription>
-                {fmtShares(lot.shares)} {lot.symbol} received. Pick the Wealthfolio activity that records these shares. One activity can cover several, such as an opening
-                position. Nothing changes in Wealthfolio.
+                {fmtShares(target.shares)} {target.symbol} received. Pick the Wealthfolio activity that records these shares, nearest date first. One activity can cover
+                several, such as an opening position. Nothing changes in Wealthfolio.
               </DialogDescription>
             </DialogHeader>
-            {choices.length === 0 ? <Notice kind="warning">No transfers in or buys of {lot.symbol} in the equity account.</Notice> : null}
+            {choices.length === 0 ? <Notice kind="warning">No transfers in or buys of {target.symbol} in the equity account.</Notice> : null}
             <ul className="space-y-2">
               {choices.map((a) => (
                 <li key={a.id} className="flex items-center justify-between gap-3 text-sm">
                   <span className="tabular-nums">{describeActivity(a)}</span>
-                  <Button size="sm" variant="outline" onClick={() => onLink(lot, a)}>
+                  <Button size="sm" variant="outline" onClick={() => onLink(target, a)}>
                     Link
                   </Button>
                 </li>

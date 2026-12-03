@@ -72,6 +72,11 @@ export const DEFAULT_ESPP_RATES: EsppRates = { ordinaryPct: 32, shortTermCapGain
 export interface Settings {
   leaveDate: ISODate | null;
   withholdElectionPct: number;
+  /**
+   * How the employer pays RSU tax: keeps shares back ("withhold") or delivers every share and sells
+   * some ("sell-to-cover"). Applied when a vest is recorded; each vest keeps the method it was recorded with.
+   */
+  rsuTaxMethod: "withhold" | "sell-to-cover";
   roundingRule: RoundingRule;
   manualPrices: Record<string, number>; // by symbol
   defaultAccountId: string | null;
@@ -91,6 +96,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   leaveDate: null,
   withholdElectionPct: 22,
+  rsuTaxMethod: "withhold",
   roundingRule: "nearest",
   manualPrices: {},
   defaultAccountId: null,

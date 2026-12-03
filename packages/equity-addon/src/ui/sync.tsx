@@ -284,7 +284,7 @@ export function useSync(p: {
       ...(() => {
         const award = lot.type === "rsu" ? data.awards.find((a) => a.id === lot.parentId) : undefined;
         const vest = award?.vests.find((v) => v.id === lot.sourceId);
-        return award && vest ? [{ label: "Edit recorded vest (shares, FMV, sell to cover)...", onClick: () => setRecord({ award, vest }) }] : [];
+        return award && vest ? [{ label: "Edit recorded vest...", onClick: () => setRecord({ award, vest }) }] : [];
       })(),
       ...(activities ? [{ label: "Link to a Wealthfolio activity...", icon: Icons.Link, onClick: () => setLinkTarget(targetOfLot(lot)) }] : []),
       ...lot.activityIds.map((id) => {
@@ -694,9 +694,9 @@ function RecordVestBody(p: { award: Award; vest: VestEvent; pricing: PricingCtx;
   const [shares, setShares] = useState(String(vest.shares));
   const [fmv, setFmv] = useState(row.fmv == null ? "" : String(row.fmv));
   const [withheld, setWithheld] = useState(String(row.withheld));
-  // Sell to cover: default to how this award's last recorded vest was handled.
-  const lastConfirmed = [...award.vests].filter((v) => v.status === "confirmed" && v.id !== vest.id).sort((a, b) => (a.vestDate < b.vestDate ? 1 : -1))[0];
-  const [cover, setCover] = useState(vest.sellToCover != null || (vest.status !== "confirmed" && lastConfirmed?.sellToCover != null));
+  // The tax method comes from Settings; a vest recorded the other way is converted when saved here.
+  const cover = (p.pricing.settings.rsuTaxMethod ?? "withhold") === "sell-to-cover";
+  const converts = vest.status === "confirmed" && (vest.sellToCover != null) !== cover;
   const [coverPrice, setCoverPrice] = useState(vest.sellToCover?.price != null ? String(vest.sellToCover.price) : "");
   const [errors, setErrors] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -745,12 +745,14 @@ function RecordVestBody(p: { award: Award; vest: VestEvent; pricing: PricingCtx;
         <Field label="FMV per share" type="number" value={fmv} onChange={setFmv} />
         <Field label={cover ? "Shares sold to cover" : "Shares withheld"} type="number" value={withheld} onChange={setWithheld} />
       </div>
-      <SwitchField
-        label="Sell to cover"
-        checked={cover}
-        onChange={setCover}
-        hint="All shares were delivered and some were then sold for the tax, instead of being withheld. Log then adds the delivery and that sale."
-      />
+      <p className="text-muted-foreground text-xs">
+        {cover
+          ? "Sell to cover (Settings): all shares were delivered and the shares sold to cover were sold for the tax. Log adds the delivery and that sale."
+          : "Shares withheld (Settings): the withheld shares were kept back for the tax. Log adds the net shares."}
+      </p>
+      {converts ? (
+        <Notice kind="warning">This vest was recorded as {cover ? "shares withheld" : "sell to cover"}. Saving records it as {cover ? "sell to cover" : "shares withheld"}, as Settings says now.</Notice>
+      ) : null}
       {cover ? <Field label="Sale price per share" type="number" value={coverPrice} onChange={setCoverPrice} placeholder={fmv} hint="Empty uses the FMV" /> : null}
       <ErrorList errors={errors} />
       <DialogFooter>

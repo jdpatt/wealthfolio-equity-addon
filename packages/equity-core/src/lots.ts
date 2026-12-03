@@ -317,6 +317,10 @@ export interface AccountActivity {
   quantity: number;
   unitPrice: number;
   comment?: string | null;
+  /** SPLIT only: new shares per old share. */
+  ratio?: number;
+  /** Lot-note share counts are multiplied by this (set when the activity was scaled for a later split). */
+  noteScale?: number;
 }
 
 export interface LinkCandidate {
@@ -520,7 +524,8 @@ export function allocateFromNote(sale: AccountActivity, lots: readonly Lot[], he
   if (bad) return { ok: false, reason: `Lot note "=${bad.badValue}" is not a share count` };
   if (tokens.length > 1 && tokens.some((t) => t.shares === undefined))
     return { ok: false, reason: "With more than one lot, each lot needs =shares" };
-  const wanted = tokens.map((t) => ({ ...t, shares: t.shares ?? sale.quantity }));
+  const k = sale.noteScale ?? 1;
+  const wanted = tokens.map((t) => ({ ...t, shares: t.shares !== undefined ? Math.round(t.shares * k * 1e6) / 1e6 : sale.quantity }));
   const total = wanted.reduce((a, t) => a + t.shares, 0);
   if (Math.abs(total - sale.quantity) > EPS) return { ok: false, reason: `Lot note covers ${total} shares; the sale has ${sale.quantity}` };
 

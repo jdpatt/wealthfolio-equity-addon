@@ -31,6 +31,8 @@ import {
   confirmVest,
   esppPurchasePrice,
   handSale,
+  normalizeActivity,
+  scaleLotNote,
   sellPlan,
   settleBeforeHistory,
   skipVest,
@@ -47,15 +49,16 @@ import {
   type Lot,
   type LotRow,
   type SaleEvent,
+  type StockSplit,
   type VestEvent,
 } from "equity-core";
 import { listActivities, toAccountActivity, writableAccounts, writeLotNote, type HostAccount, type HostActivity } from "../activities";
 import { fmtCurrency, fmtDate, fmtPrice, fmtShares } from "../format";
-import { heldMismatches, holdingLabel, lotsView, todoItems, type DuePurchase, type LotsView, type SkippedItem, type TodoItem } from "../lotsView";
+import { heldMismatches, holdingLabel, lotsView, splitLabel, todoItems, type DuePurchase, type LotsView, type SkippedItem, type TodoItem } from "../lotsView";
 import type { Runtime } from "../runtime";
 import { currentPriceFor, describeError, needsInput, parseNumber, snoozeVest, vestRow, type PricingCtx } from "../viewModel";
 import type { MenuAction } from "./menus";
-import { ErrorList, Field, Notice, SwitchField, submitOnEnter } from "./parts";
+import { ErrorList, Field, Notice, SelectField, SwitchField, submitOnEnter } from "./parts";
 import type { Actions, Data } from "./types";
 
 export type AccountState =
@@ -97,6 +100,8 @@ export interface Sync {
   skipPurchase(due: DuePurchase): void;
   /** Accepts the current difference between shares here and Wealthfolio's holding until either changes. */
   acceptDifference(symbol: string, addon: number, wealthfolio: number): void;
+  /** Opens the stock split dialog, prefilled from a split found in Wealthfolio or blank. */
+  openSplit(split: StockSplit | null): void;
   /** Removes a link to an activity that is no longer in the equity account. */
   dropLink(lot: Lot, activityId: string): void;
   /** Removes the sale records of one Wealthfolio SELL; it is offered for mapping again if it still exists. */
@@ -138,6 +143,7 @@ export function useSync(p: {
   const [due, setDue] = useState<DuePurchase | null>(null);
   const [handLot, setHandLot] = useState<Lot | null>(null);
   const [sellLot, setSellLot] = useState<Lot | null>(null);
+  const [splitDraft, setSplitDraft] = useState<StockSplit | "new" | null>(null);
   const [holdings, setHoldings] = useState<Map<string, number> | null>(null);
 
   const loaded = p.data != null;
@@ -192,12 +198,14 @@ export function useSync(p: {
     return runtime.onPortfolioUpdated(() => void read());
   }, [read, runtime]);
 
-  const activities = useMemo(() => host?.map(toAccountActivity) ?? null, [host]);
+  // In today's shares: activities from before an applied split are scaled up (see equity-core splits).
+  const splits = data.settings.splits;
+  const activities = useMemo(() => host?.map((h) => normalizeActivity(toAccountActivity(h), splits ?? [])) ?? null, [host, splits]);
   const pricing = p.pricing;
   const { linkWindowRsuDays: rsuWindow, linkWindowEsppDays: esppWindow, leaveDate, reconcileAck } = data.settings;
   const view = useMemo(
-    () => lotsView(data, activities, (s) => (pricing ? currentPriceFor(s, pricing) : null), today, { windows: { rsu: rsuWindow ?? 3, espp: esppWindow ?? 10 }, leaveDate }),
-    [data, activities, pricing, today, rsuWindow, esppWindow, leaveDate],
+    () => lotsView(data, activities, (s) => (pricing ? currentPriceFor(s, pricing) : null), today, { windows: { rsu: rsuWindow ?? 3, espp: esppWindow ?? 10 }, leaveDate, splits }),
+    [data, activities, pricing, today, rsuWindow, esppWindow, leaveDate, splits],
   );
   const todos = useMemo(
     () =>
@@ -391,7 +399,8 @@ export function useSync(p: {
           if (writeNote) {
             const raw = host?.find((h) => h.id === sale.id);
             if (raw) {
-              await writeLotNote(runtime.activities, raw, allocationNote(allocations, view.lots));
+              // The note goes in the shares of the sale's own date.
+              await writeLotNote(runtime.activities, raw, scaleLotNote(allocationNote(allocations, view.lots), 1 / (sale.noteScale ?? 1)));
               await read();
               text += " The lot note was added to its comment in Wealthfolio.";
             }
@@ -450,6 +459,23 @@ export function useSync(p: {
                 setSellLot(null);
                 await read();
                 setMsg({ kind: "success", text: `Sold ${fmtShares(row.quantity)} ${row.symbol} from the ${fmtDate(sellLot.acquired)} ${lotName(sellLot)} in ${okAccount.name}. You can edit or delete it in Wealthfolio.` });
+              }}
+            />
+          ) : null}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={splitDraft != null} onOpenChange={(o) => !o && setSplitDraft(null)}>
+        <DialogContent className="sm:max-w-xl">
+          {splitDraft ? (
+            <SplitBody
+              draft={splitDraft === "new" ? null : splitDraft}
+              symbols={[...new Set([...data.awards.map((a) => a.symbol), ...data.offerings.map((o) => o.symbol)])].sort()}
+              onClose={() => setSplitDraft(null)}
+              onSave={async (split) => {
+                await actions.applySplit(split);
+                setSplitDraft(null);
+                setMsg({ kind: "success", text: `Applied the ${splitLabel(split.ratio)} ${split.symbol} split of ${fmtDate(split.date)}. Undo it in Settings if it was wrong.` });
               }}
             />
           ) : null}
@@ -571,6 +597,7 @@ export function useSync(p: {
         exclude: [...new Set(g.lots.flatMap((l) => l.activityIds))],
       }),
     recordPurchase: setDue,
+    openSplit: (split) => setSplitDraft(split ?? "new"),
     skipPurchase: ({ offering, purchase }) =>
       void run(async () => {
         await actions.saveOffering({ ...offering, purchases: offering.purchases.map((x) => (x.id === purchase.id ? { ...x, status: "skipped" as const, notTracked: true as const } : x)) });
@@ -895,6 +922,66 @@ function RecordPurchaseBody(p: { due: DuePurchase; onClose: () => void; onSave: 
         </Button>
         <Button type="button" onClick={() => void save()} disabled={busy}>
           Save purchase
+        </Button>
+      </DialogFooter>
+    </div>
+  );
+}
+
+/** Records a stock split: rewrites the addon's records from before it, after the owner confirms. */
+function SplitBody(p: { draft: StockSplit | null; symbols: readonly string[]; onClose: () => void; onSave: (split: StockSplit) => Promise<void> }) {
+  const [symbol, setSymbol] = useState(p.draft?.symbol ?? p.symbols[0] ?? "");
+  const [date, setDate] = useState(p.draft?.date ?? "");
+  const [ratio, setRatio] = useState(p.draft ? String(p.draft.ratio) : "");
+  const [future, setFuture] = useState(true);
+  const [errors, setErrors] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const r = parseNumber(ratio);
+
+  const save = async () => {
+    const errs: string[] = [];
+    if (!symbol) errs.push("Choose a symbol.");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) errs.push("Enter the date the split took effect.");
+    if (r == null || !(r > 0) || r === 1) errs.push("Ratio must be more than zero and not 1: new shares per old share, e.g. 2 for 2-for-1 or 0.25 for 1-for-4.");
+    setErrors(errs);
+    if (errs.length) return;
+    setBusy(true);
+    try {
+      await p.onSave({ symbol, date, ratio: r!, future });
+    } catch (e) {
+      setErrors([describeError(e)]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div role="form" className="space-y-4" onKeyDown={submitOnEnter(() => void save())}>
+      <DialogHeader>
+        <DialogTitle>{p.draft ? `Apply the ${p.draft.symbol} stock split` : "Record a stock split"}</DialogTitle>
+        <DialogDescription>
+          {p.draft ? "Wealthfolio has this split. " : ""}Vests, purchases and sales before the date are restated in today's shares: shares x ratio, prices / ratio. Values
+          and gains don't change. This changes only the addon; Wealthfolio applies its own split activity.
+        </DialogDescription>
+      </DialogHeader>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <SelectField label="Symbol" value={symbol} options={p.symbols.map((s) => ({ value: s, label: s }))} onChange={setSymbol} />
+        <Field label="Effective date" type="date" value={date} onChange={setDate} />
+        <Field label="New shares per old share" type="number" value={ratio} onChange={setRatio} hint={r && r > 0 && r !== 1 ? splitLabel(r) : "2 for 2-for-1"} />
+      </div>
+      <SwitchField
+        label="Also restate unvested vests and expected purchases on or after the date"
+        checked={future}
+        onChange={setFuture}
+        hint="On if they were entered before the split. Off if you already updated them to the new share counts. Recorded vests and purchases after the date are never changed."
+      />
+      <ErrorList errors={errors} />
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={p.onClose} disabled={busy}>
+          Cancel
+        </Button>
+        <Button type="button" onClick={() => void save()} disabled={busy}>
+          Apply split
         </Button>
       </DialogFooter>
     </div>

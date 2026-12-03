@@ -77,6 +77,8 @@ export interface Settings {
    * some ("sell-to-cover"). Applied when a vest is recorded; each vest keeps the method it was recorded with.
    */
   rsuTaxMethod: "withhold" | "sell-to-cover";
+  /** Stock splits applied to the addon's records, oldest first. */
+  splits: StockSplit[];
   roundingRule: RoundingRule;
   manualPrices: Record<string, number>; // by symbol
   defaultAccountId: string | null;
@@ -97,6 +99,7 @@ export const DEFAULT_SETTINGS: Settings = {
   leaveDate: null,
   withholdElectionPct: 22,
   rsuTaxMethod: "withhold",
+  splits: [],
   roundingRule: "nearest",
   manualPrices: {},
   defaultAccountId: null,
@@ -106,6 +109,15 @@ export const DEFAULT_SETTINGS: Settings = {
   linkWindowEsppDays: 10,
   reconcileAck: {},
 };
+
+/** A stock split: `ratio` new shares per old share (2 for 2-for-1, 0.5 for 1-for-2), effective on `date`. */
+export interface StockSplit {
+  symbol: string;
+  date: ISODate;
+  ratio: number;
+  /** Unvested vests and expected purchases on or after the date were scaled too. */
+  future?: boolean;
+}
 
 // ---------------------------------------------------------------- RSU
 export type VestStatus = "forecast" | "awaiting-confirmation" | "confirmed" | "skipped";

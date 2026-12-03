@@ -199,3 +199,16 @@ describe("sell to cover in the view", () => {
     ]);
   });
 });
+
+describe("stock splits in the view", () => {
+  it("a SPLIT in Wealthfolio not yet applied is a review item first, and holds back the held check", () => {
+    const acts: AccountActivity[] = [act("w-1", "TRANSFER_IN", "2025-03-15", 70), { id: "sp", type: "SPLIT", symbol: "ACME", date: "2025-08-01", quantity: 0, unitPrice: 0, ratio: 2 }];
+    const v = lotsView({ awards: AWARDS, offerings: [], sales: [] }, acts, () => 100, "2026-01-01");
+    expect(v.newSplits).toEqual([{ symbol: "ACME", date: "2025-08-01", ratio: 2 }]);
+    const todos = todoItems(v, [], null, [{ symbol: "ACME", addon: 140, wealthfolio: 280 }]);
+    expect(todos[0]!.kind).toBe("split");
+    expect(todos.some((t) => t.kind === "reconcile")).toBe(false);
+    const applied = lotsView({ awards: AWARDS, offerings: [], sales: [] }, acts, () => 100, "2026-01-01", { splits: [{ symbol: "ACME", date: "2025-08-01", ratio: 2 }] });
+    expect(applied.newSplits).toEqual([]);
+  });
+});

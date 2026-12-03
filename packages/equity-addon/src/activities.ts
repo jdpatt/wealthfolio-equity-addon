@@ -85,6 +85,8 @@ export function toAccountActivity(a: HostActivity): AccountActivity {
     quantity: num(a.quantity),
     unitPrice: num(a.unitPrice),
     comment: a.comment ?? null,
+    // Wealthfolio records a split's ratio as its amount.
+    ...(a.activityType === "SPLIT" ? { ratio: num(a.amount) } : {}),
   };
 }
 

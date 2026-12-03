@@ -9,6 +9,7 @@ import { runBoot } from "../src/boot";
 import { PriceService, type Runtime } from "../src/runtime";
 import { AwardsTab } from "../src/ui/AwardsTab";
 import { EsppTab } from "../src/ui/EsppTab";
+import { ActivityTab } from "../src/ui/ActivityTab";
 import type { Sync } from "../src/ui/sync";
 import { lotsView, todoItems } from "../src/lotsView";
 import { needsInput } from "../src/viewModel";
@@ -36,7 +37,7 @@ async function props(): Promise<TabProps> {
     { ACME: { symbol: "ACME", assetId: null, quotes: [], status: "missing", lookupFailed: false, cachedAt: null, cachedQuotes: [] } },
     settings.manualPrices,
   );
-  const runtime = { repo, today: () => TODAY, bootError: null, prices: new PriceService({} as never), listAccounts: async () => [], activities: {} as never, addonId: "equity-comp", setAwaiting: () => {}, log: () => {}, navigate: async () => {}, holdings: async () => [] } as Runtime;
+  const runtime = { repo, today: () => TODAY, bootError: null, prices: new PriceService({} as never), listAccounts: async () => [], activities: {} as never, addonId: "equity-comp", setAwaiting: () => {}, log: () => {}, navigate: async () => {}, holdings: async () => [], onPortfolioUpdated: () => () => {} } as Runtime;
   const noop = async () => {};
   const actions: Actions = { saveAward: noop, deleteAward: noop, saveOffering: noop, deleteOffering: noop, saveSettings: noop as (s: Settings) => Promise<void>, replaceVest: noop, reload: noop, refreshPrices: noop, applyLotChanges: noop, setNotTracked: noop, removeSale: noop, logToWealthfolio: async () => [], unmapSale: noop };
   const open: Openers = { editAward: () => {}, deleteAward: () => {}, editOffering: () => {}, deleteOffering: () => {} };
@@ -116,6 +117,14 @@ describe("tab render smoke", () => {
   it("Awards: vested shares table with held, gain and status", async () => {
     const out = html(AwardsTab, await props());
     for (const h of ["Vested shares", "Vest date", "Received", "Held", "FMV at vest", "Held value", "Long-term from", "Status"]) expect(out).toContain(h);
+  });
+
+  it("Activity: received rows with filters, newest first", async () => {
+    const out = html(ActivityTab, await props());
+    expect(out).toContain("Received, sold and moved");
+    expect(out).toContain('aria-label="Equity activity"');
+    expect(out).toContain("RSU vest");
+    expect(out).toContain("Moved out");
   });
 
   it("ESPP: purchases table with status badges, and no sell-now-vs-wait panel", async () => {

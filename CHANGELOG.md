@@ -11,9 +11,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - ESPP purchases whose date has passed are review items: record the actual shares and prices, or mark the purchase as not made.
 - Several deposits for one vest or purchase: a delivery whose linked deposits add up to fewer shares is a "partly linked" item, with a button to link another deposit.
 - Settings: match window for RSU and ESPP deposits (default 3 and 10 days).
+- Activity tab: vests and purchases received, sales and moves out of them, newest first, with gain and the linked Wealthfolio activity. Filter by type and symbol.
 
 ### Changed
 - The link picker no longer offers activities already linked to that delivery.
+- The review list re-reads the equity account when Wealthfolio finishes recalculating after an activity change; "Check again" is no longer needed for that. New permission: `events.onUpdateComplete`.
 
 ## [0.3.1] - 2026-12-03
 

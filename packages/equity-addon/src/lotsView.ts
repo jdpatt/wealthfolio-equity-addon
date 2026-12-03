@@ -319,3 +319,92 @@ export function heldMismatches(view: LotsView, holdings: ReadonlyMap<string, num
   }
   return out;
 }
+
+// ------------------------------------------------------------------ activity timeline
+
+export type ActivityKind = "vest" | "purchase" | "sale" | "moved" | "before";
+
+/** Where an activity row stands in Wealthfolio. */
+export type WealthfolioRef =
+  | { state: "linked"; activities: AccountActivity[]; missing: number }
+  | { state: "opening" }
+  | { state: "not-tracked" }
+  | { state: "by-hand" }
+  | { state: "before-history" }
+  | { state: "none" }
+  | { state: "unknown" };
+
+export interface ActivityRow {
+  key: string;
+  date: ISODate;
+  kind: ActivityKind;
+  symbol: string;
+  /** Vests and purchases: the award or offering. Sales and moves: the lot they came from. */
+  source: string;
+  shares: number;
+  /** Cost per share for vests and purchases, sale price for sales; null for moves. */
+  price: number | null;
+  /** Realized gain on a sale; null otherwise. */
+  gain: number | null;
+  wealthfolio: WealthfolioRef;
+  note?: string;
+}
+
+/**
+ * Every vest and purchase received and every sale or move out of them, newest first, from the addon's
+ * own records. Pure; `activities` (null until read) only adds which Wealthfolio activity each one is.
+ */
+export function activityRows(view: LotsView, data: { awards: readonly Award[]; offerings: readonly EsppOffering[] }, activities: readonly AccountActivity[] | null): ActivityRow[] {
+  const byId = new Map((activities ?? []).map((a) => [a.id, a]));
+  const awardName = new Map(data.awards.map((a) => [a.id, `Award ${a.awardNumber?.trim() || a.id}`]));
+  const offeringName = new Map(data.offerings.map((o) => [o.id, `Offering ${o.offeringDate}`]));
+  const lotName = (l: Lot) => `${l.type === "espp" ? "ESPP" : "RSU"} ${l.acquired}`;
+  const ref = (ids: readonly string[]): WealthfolioRef => {
+    if (!activities) return { state: "unknown" };
+    const found = ids.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
+    return { state: "linked", activities: found, missing: ids.length - found.length };
+  };
+
+  const rows: ActivityRow[] = [];
+  for (const l of view.lots) {
+    rows.push({
+      key: `in:${l.key}`,
+      date: l.acquired,
+      kind: l.type === "espp" ? "purchase" : "vest",
+      symbol: l.symbol,
+      source: (l.type === "espp" ? offeringName : awardName).get(l.parentId) ?? l.parentId,
+      shares: l.shares,
+      price: l.cost,
+      gain: null,
+      wealthfolio: l.activityIds.length
+        ? ref(l.activityIds)
+        : l.notTracked
+          ? { state: "not-tracked" }
+          : view.preHistory.has(l.key)
+            ? { state: "opening" }
+            : activities
+              ? { state: "none" }
+              : { state: "unknown" },
+    });
+    for (const s of view.salesByLot.get(l.key) ?? []) {
+      if (s.shares <= 0) continue;
+      const moved = s.kind === "moved";
+      const kind: ActivityKind = s.beforeTracking ? "before" : moved ? "moved" : "sale";
+      rows.push({
+        key: `out:${s.id}`,
+        date: s.sellDate,
+        kind,
+        symbol: l.symbol,
+        source: lotName(l),
+        shares: s.shares,
+        price: kind === "sale" ? s.sellPrice : null,
+        gain: kind === "sale" ? Math.round((s.sellPrice - l.cost) * s.shares * 100) / 100 : null,
+        wealthfolio: s.activityId ? ref([s.activityId]) : s.beforeTracking ? { state: "before-history" } : { state: "by-hand" },
+        ...(s.note ? { note: s.note } : {}),
+      });
+    }
+  }
+  // Newest first; on one day, what left before what arrived (reads top-down as reverse time).
+  const order = (k: ActivityKind) => (k === "vest" || k === "purchase" ? 1 : 0);
+  return rows.sort((a, b) => (a.date !== b.date ? (a.date < b.date ? 1 : -1) : order(a.kind) - order(b.kind) || (a.key < b.key ? -1 : 1)));
+}

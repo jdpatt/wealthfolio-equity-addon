@@ -91,6 +91,7 @@ function fakeCtx(storage = new MemoryStorage()) {
   const calls = { sidebar: [] as { id: string; label: string; route?: string }[], routes: [] as { id?: string; path: string }[], toasts: [] as string[], errors: [] as string[] };
   let syncHandler: (() => void) | null = null;
   const unlisten = vi.fn();
+  const unlistenPortfolio = vi.fn();
   const onDisable: (() => void)[] = [];
   const getHistory = vi.fn(async (_id: string) => [] as { timestamp: string; close: number }[]);
   const ctx = {
@@ -108,6 +109,7 @@ function fakeCtx(storage = new MemoryStorage()) {
       quotes: { getHistory },
       goals: { getAll: async () => [] },
       events: {
+        portfolio: { onUpdateComplete: async () => unlistenPortfolio },
         market: {
           onSyncComplete: async (h: () => void) => {
             syncHandler = h;
@@ -117,7 +119,7 @@ function fakeCtx(storage = new MemoryStorage()) {
       },
     },
   };
-  return { ctx, calls, unlisten, onDisable, getHistory, fire: () => syncHandler?.() };
+  return { ctx, calls, unlisten, unlistenPortfolio, onDisable, getHistory, fire: () => syncHandler?.() };
 }
 
 describe("enable() with a fake ctx", () => {
@@ -173,6 +175,7 @@ describe("enable() with a fake ctx", () => {
     expect(f.onDisable).toHaveLength(1);
     f.onDisable[0]!();
     expect(f.unlisten).toHaveBeenCalledTimes(1);
+    expect(f.unlistenPortfolio).toHaveBeenCalledTimes(1);
     const n = f.calls.sidebar.length;
     f.fire();
     await new Promise((r) => setTimeout(r, 20));

@@ -20,6 +20,8 @@ export interface Runtime {
   log(msg: string): void;
   /** Shares per symbol held in an account, from Wealthfolio's holdings. Read-only. */
   holdings(accountId: string): Promise<{ symbol: string; quantity: number }[]>;
+  /** Calls `fn` each time Wealthfolio finishes recalculating the portfolio (e.g. after an activity changes). */
+  onPortfolioUpdated(fn: () => void): () => void;
   /** Opens a Wealthfolio route, e.g. `/accounts/<id>`. */
   navigate(route: string): Promise<void>;
 }

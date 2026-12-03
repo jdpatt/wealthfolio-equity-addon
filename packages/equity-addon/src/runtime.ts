@@ -39,8 +39,8 @@ export class PriceService {
     return this.snapshot;
   }
 
-  async refresh(symbols: readonly string[], manualPrices: Record<string, number>): Promise<PriceMap> {
-    const raw = await fetchRawPrices(this.deps, symbols);
+  async refresh(symbols: readonly string[], manualPrices: Record<string, number>, tickers: Readonly<Record<string, readonly string[]>> = {}): Promise<PriceMap> {
+    const raw = await fetchRawPrices(this.deps, symbols, tickers);
     if (this.disposed) return this.snapshot;
     this.raw = raw;
     return this.publish(manualPrices);
@@ -69,20 +69,20 @@ export class PriceService {
 }
 
 /** Symbols referenced by stored awards and offerings, plus any with a manual price. */
-export async function collectSymbols(repo: EquityRepository): Promise<{ symbols: string[]; manual: Record<string, number> }> {
+export async function collectSymbols(repo: EquityRepository): Promise<{ symbols: string[]; manual: Record<string, number>; tickers: Record<string, string[]> }> {
   const [awards, offerings, settings] = await Promise.all([repo.listAwards(), repo.listOfferings(), repo.getSettings()]);
   const set = new Set<string>();
   for (const a of awards) set.add(a.symbol);
   for (const o of offerings) set.add(o.symbol);
   for (const k of Object.keys(settings.manualPrices)) set.add(k);
-  return { symbols: [...set], manual: settings.manualPrices };
+  return { symbols: [...set], manual: settings.manualPrices, tickers: settings.tickers ?? {} };
 }
 
 /** Re-reads stored symbols and refreshes quotes (used by the market-sync listener). Never throws. */
 export async function refreshPricesFromRepo(repo: EquityRepository, prices: PriceService, log: (m: string) => void): Promise<void> {
   try {
-    const { symbols, manual } = await collectSymbols(repo);
-    await prices.refresh(symbols, manual);
+    const { symbols, manual, tickers } = await collectSymbols(repo);
+    await prices.refresh(symbols, manual, tickers);
   } catch (e) {
     log(`price refresh failed: ${e instanceof Error ? e.message : String(e)}`);
   }

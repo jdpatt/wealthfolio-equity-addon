@@ -36,7 +36,8 @@ Derived from `packages/equity-core/src` and `packages/equity-addon/src/viewModel
 
 ## Current price
 
-- Source order for a symbol: the quote history of a held instrument (holdings are searched across all accounts, case-insensitive symbol match), taking the newest quote; else your manual price for that symbol; else none.
+- Ticker alias (`Settings.tickers`, symbol -> tickers, current first): a symbol is looked up in Wealthfolio under each of its tickers, then under itself. Holdings and activities under any of them count as the symbol; the addon writes under the first. With none set, the symbol is its own ticker.
+- Source order for a symbol: the quote history of a held instrument (holdings are searched across all accounts, case-insensitive symbol match, by ticker alias first), taking the newest quote; else your manual price for that symbol; else none.
 - If the quote lookup fails (for example during a recalculation), cached prices are used before the manual price. If the symbol is cleanly not held, the manual price comes before cached prices.
 - The price cache (`eq:cache:prices`) is disposable and not indexed.
 - No price: values show as missing, and sums that include that symbol are missing too. A sum is never understated.

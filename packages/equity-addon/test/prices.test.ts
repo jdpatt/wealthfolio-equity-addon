@@ -184,6 +184,13 @@ describe("loadPrices", () => {
     expect(p.VTI!.source).toBe("quote");
   });
 
+  it("finds the holding by the ticker Wealthfolio uses for the symbol", async () => {
+    const w = deps({ holdings: { a1: [held("x1", "ACMEX")] }, history: { x1: NEWEST_FIRST } });
+    const raw = await fetchRawPrices(w.d, ["ACME"], { ACME: ["ACMEX", "ACME"] });
+    expect(raw.ACME!.assetId).toBe("x1");
+    expect(raw.ACME!.status).toBe("live");
+  });
+
   it("prefers the manual price over a stale cache when the symbol is cleanly missing", async () => {
     const cache: PriceCache = { fetchedAt: "2026-11-01T00:00:00.000Z", prices: { ACME: { price: 1, asOf: "2026-11-01" } } };
     const w = deps({ holdings: { a1: [] }, cache });

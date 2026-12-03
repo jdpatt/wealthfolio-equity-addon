@@ -77,6 +77,11 @@ export interface Settings {
    * some ("sell-to-cover"). Applied when a vest is recorded; each vest keeps the method it was recorded with.
    */
   rsuTaxMethod: "withhold" | "sell-to-cover";
+  /**
+   * Tickers Wealthfolio uses for a symbol tracked here, when they differ (an exchange suffix, or a
+   * rename): the first is current and is where the addon writes; all are read. Keyed by the addon symbol.
+   */
+  tickers: Record<string, string[]>;
   /** Stock splits applied to the addon's records (or undone), oldest first. */
   splits: StockSplit[];
   roundingRule: RoundingRule;
@@ -99,6 +104,7 @@ export const DEFAULT_SETTINGS: Settings = {
   leaveDate: null,
   withholdElectionPct: 22,
   rsuTaxMethod: "withhold",
+  tickers: {},
   splits: [],
   roundingRule: "nearest",
   manualPrices: {},
@@ -239,4 +245,17 @@ export interface TaxResult {
   taxDelta: number;
   breakdown: Record<string, number>;
   assumptions: string[];
+}
+
+/** Wealthfolio tickers for an addon symbol: the configured ones, or the symbol itself. First is current. */
+export function wealthfolioTickers(tickers: Readonly<Record<string, readonly string[]>> | undefined, symbol: string): string[] {
+  const t = tickers?.[symbol];
+  return t && t.length ? [...t] : [symbol];
+}
+
+/** Addon symbol for each configured Wealthfolio ticker (upper-cased). */
+export function symbolByTicker(tickers: Readonly<Record<string, readonly string[]>> | undefined): Map<string, string> {
+  const m = new Map<string, string>();
+  for (const [symbol, ts] of Object.entries(tickers ?? {})) for (const t of ts) m.set(t.toUpperCase(), symbol);
+  return m;
 }

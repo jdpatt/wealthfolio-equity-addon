@@ -289,3 +289,19 @@ describe("export / import", () => {
     await expect(repo.getIndex()).rejects.toBeInstanceOf(UnsupportedSchemaError);
   });
 });
+
+import { symbolByTicker, wealthfolioTickers } from "../src/model";
+
+describe("ticker alias", () => {
+  it("uses the symbol itself when no tickers are set", () => {
+    expect(wealthfolioTickers({}, "ACME")).toEqual(["ACME"]);
+    expect(wealthfolioTickers({ ACME: [] }, "ACME")).toEqual(["ACME"]);
+  });
+  it("puts the current ticker first and maps every ticker back to the symbol", () => {
+    const t = { ACME: ["NEWCO", "ACME"] };
+    expect(wealthfolioTickers(t, "ACME")[0]).toBe("NEWCO");
+    const m = symbolByTicker(t);
+    expect(m.get("NEWCO")).toBe("ACME");
+    expect(m.get("ACME")).toBe("ACME");
+  });
+});

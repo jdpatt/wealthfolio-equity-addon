@@ -115,6 +115,12 @@ export interface VestEvent {
   actualShares?: number;
   actualFmv?: number;
   actualSharesWithheld?: number;
+  /**
+   * Sell to cover: all `actualShares` were delivered and the withheld shares were then sold for the tax
+   * (instead of being kept back). The lot is the full shares; the sale is derived (`coverSales`). `price`
+   * defaults to the vest FMV; `activityId` is the Wealthfolio SELL that recorded it, once linked.
+   */
+  sellToCover?: { price?: number; activityId?: string };
   activityIds: string[];
   /** "Not yet" snooze: while `snoozedUntil > today` an awaiting vest is not prompted for. */
   snoozedUntil?: ISODate;
@@ -190,6 +196,8 @@ export interface SaleEvent {
    * they reduce held shares but are left out of realized gain. `sellDate` is the lot's acquisition date.
    */
   beforeTracking?: true;
+  /** Derived from a sell-to-cover vest (never stored): the withheld shares sold for the tax. */
+  cover?: true;
 }
 
 // ---------------------------------------------------------------- tax interface (section 5)

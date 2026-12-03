@@ -1,4 +1,4 @@
-import type { ActivityPlanRow, Link, Award, EsppOffering, ISODate, SaleEvent, Settings } from "equity-core";
+import type { ActivityPlanRow, CoverLink, Link, Award, EsppOffering, ISODate, SaleEvent, Settings } from "equity-core";
 import type { HostAccount, LogResult } from "../activities";
 import type { PriceMap } from "../prices";
 import type { Runtime } from "../runtime";
@@ -26,7 +26,7 @@ export interface Actions {
    * Addon-only lot bookkeeping in one save: add or remove links to Wealthfolio activities and upsert
    * sale records. Changes nothing in Wealthfolio.
    */
-  applyLotChanges(c: { link?: readonly Link[]; unlink?: readonly Link[]; sales?: readonly SaleEvent[] }): Promise<void>;
+  applyLotChanges(c: { link?: readonly Link[]; unlink?: readonly Link[]; sales?: readonly SaleEvent[]; covers?: readonly CoverLink[] }): Promise<void>;
   /** Writes the plan to Wealthfolio (owner click, after a confirmation) and links what was written. */
   logToWealthfolio(account: HostAccount, plan: readonly ActivityPlanRow[]): Promise<LogResult[]>;
   /** Writes one SELL from a lot (owner click, after a confirmation) and maps it to that lot. Returns the activity id. */

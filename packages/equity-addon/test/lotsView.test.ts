@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AccountActivity, Award, EsppOffering, SaleEvent, VestEvent } from "equity-core";
+import { coverSales, type AccountActivity, type Award, type EsppOffering, type SaleEvent, type VestEvent } from "equity-core";
 import { activityRows, heldMismatches, loggable, lotsView, todoItems } from "../src/lotsView";
 
 // SYNTHETIC data (fictional issuer "ACME").
@@ -179,5 +179,23 @@ describe("activityRows", () => {
     expect(rows[1]!.source).toBe("RSU 2025-06-15");
     expect(rows[2]!.source).toBe("Award g1");
     expect(activityRows(v, { awards: AWARDS, offerings: [] }, null).at(-1)!.wealthfolio.state).toBe("unknown");
+  });
+});
+
+describe("sell to cover in the view", () => {
+  it("held is net of the cover sale and Activity lists it", () => {
+    const awards: Award[] = [{ ...AWARDS[0]!, vests: [vest("a1", "2025-03-15", "confirmed", { sellToCover: { activityId: "cs" }, activityIds: ["w-1"] })] }];
+    const acts = [act("w-1", "TRANSFER_IN", "2025-03-15", 100), act("cs", "SELL", "2025-03-15", 30)];
+    const sales = coverSales(awards);
+    const v = lotsView({ awards, offerings: [], sales }, acts, () => 100, "2026-01-01");
+    expect(v.held.get("rsu:a1")).toBe(70);
+    expect(v.mapping!.needsMapping).toEqual([]);
+    expect(v.staleSales).toEqual([]);
+    expect(v.pending).toEqual([]);
+    const rows = activityRows(v, { awards, offerings: [] }, acts);
+    expect(rows.map((r) => [r.kind, r.shares, r.wealthfolio.state])).toEqual([
+      ["cover", 30, "linked"],
+      ["vest", 100, "linked"],
+    ]);
   });
 });

@@ -16,7 +16,9 @@ import {
   confirmVest,
   deliveryGroups,
   heldByLot,
+  coverSales,
   handSale,
+  setCoverActivity,
   sellPlan,
   linkCandidates,
   linkedActivityIds,
@@ -461,5 +463,47 @@ describe("sellPlan", () => {
     expect(sellPlan(lot, 70, { ...base, date: "2020-01-01" })).toMatch(/before the lot/);
     expect(sellPlan(lot, 70, { ...base, price: 0 })).toMatch(/Price/);
     expect(sellPlan(lot, 70, { ...base, fee: 5000 })).toMatch(/more than the proceeds/);
+  });
+});
+
+describe("sell to cover", () => {
+  const stc = (extra: Partial<VestEvent> = {}) => vest("c1", "2026-03-16", 100, 50, 30, { sellToCover: {}, ...extra });
+  const awards: Award[] = [{ id: "gc", symbol: "ACME", grantDate: "2025-01-01", totalShares: 400, notes: "", vests: [stc()] }];
+
+  it("the lot is every share; the withheld shares are a derived sale at the FMV (or the given price)", () => {
+    const lots = lotsFromData(awards, []);
+    expect(lots.map((l) => [l.key, l.shares, l.cover])).toEqual([["rsu:c1", 100, { shares: 30, price: 50 }]]);
+    const cs = coverSales(awards);
+    expect(cs.map((s) => [s.id, s.sourceId, s.sellDate, s.shares, s.sellPrice, s.cover, s.activityId])).toEqual([["s-c-c1", "c1", "2026-03-16", 30, 50, true, undefined]]);
+    expect(heldByLot(lots, cs).get("rsu:c1")).toBe(70);
+    const priced: Award[] = [{ ...awards[0]!, vests: [stc({ sellToCover: { price: 49.5 } })] }];
+    expect(coverSales(priced)[0]!.sellPrice).toBe(49.5);
+  });
+
+  it("Log writes the full delivery then the sale to cover with its lot note", () => {
+    const plan = activityPlan(deliveryGroups(lotsFromData(awards, [])));
+    expect(plan.map((r) => [r.activityType, r.quantity, r.unitPrice, r.isExternal, r.coverOf ?? null])).toEqual([
+      ["TRANSFER_IN", 100, 50, true, null],
+      ["SELL", 30, 50, false, "c1"],
+    ]);
+    expect(plan[1]!.amount).toBe(1500);
+    expect(plan[1]!.comment).toContain("lot:RSU:2026-03-16=30");
+  });
+
+  it("a SELL of the withheld shares near the vest date links to the cover sale instead of being mapped", () => {
+    const lots = lotsFromData(awards, []);
+    const m = mapSales(lots, coverSales(awards), [act("cs", "SELL", "2026-03-17", 30, 49), act("other", "SELL", "2026-03-17", 10, 49)]);
+    expect(m.covers).toEqual([{ vestId: "c1", activityId: "cs" }]);
+    expect(m.needsMapping.map((n) => n.activity.id)).toEqual(["other"]);
+    expect(mapSales(lots, coverSales(awards), [act("far", "SELL", "2026-03-25", 30, 49)]).covers).toEqual([]);
+    // Two candidate SELLs: no guess.
+    expect(mapSales(lots, coverSales(awards), [act("x1", "SELL", "2026-03-16", 30, 49), act("x2", "SELL", "2026-03-17", 30, 49)]).covers).toEqual([]);
+  });
+
+  it("setCoverActivity links and unlinks; a linked cover sale carries the activity id", () => {
+    const linked = setCoverActivity(awards, [{ vestId: "c1", activityId: "cs" }]);
+    expect(coverSales(linked)[0]!.activityId).toBe("cs");
+    expect(mapSales(lotsFromData(linked, []), coverSales(linked), [act("cs", "SELL", "2026-03-16", 30, 49)]).needsMapping).toEqual([]);
+    expect(setCoverActivity(linked, [{ vestId: "c1", activityId: null }])[0]!.vests[0]!.sellToCover).toEqual({});
   });
 });

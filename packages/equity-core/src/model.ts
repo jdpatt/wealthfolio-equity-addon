@@ -119,6 +119,8 @@ export interface StockSplit {
   future?: boolean;
   /** Undone by the owner: not applied, and not applied again automatically. */
   undone?: true;
+  /** The records were already in post-split shares: only Wealthfolio activities are scaled. */
+  recordOnly?: true;
 }
 
 // ---------------------------------------------------------------- RSU

@@ -1,5 +1,7 @@
 /** View model for Wealthfolio sync: lots, what is not in Wealthfolio yet, and sales to map. Pure. */
 import {
+  applySplit,
+  coverSales,
   beforeHistory,
   deliveryGroups,
   exactMatches,
@@ -326,6 +328,34 @@ export function heldMismatches(view: LotsView, holdings: ReadonlyMap<string, num
     out.push({ symbol, addon: round(a), wealthfolio: round(w) });
   }
   return out;
+}
+
+/**
+ * Whether a split found in Wealthfolio still has to be applied to the addon's records. Wealthfolio's
+ * holding is already split, so compare it with the held shares of the lots in the account both ways:
+ * "apply" when only the restated records match it, "accounted" when only the records as they are match
+ * (they were entered in post-split shares), otherwise "unknown" (the owner decides).
+ */
+export function splitDecision(
+  data: { awards: readonly Award[]; offerings: readonly EsppOffering[]; sales: readonly SaleEvent[] },
+  view: LotsView,
+  split: StockSplit,
+  holdings: ReadonlyMap<string, number>,
+): "apply" | "accounted" | "unknown" {
+  const wf = holdings.get(split.symbol);
+  if (wf == null || view.newSplits.filter((s) => s.symbol === split.symbol).length > 1) return "unknown";
+  const keys = view.rows.filter((r) => r.lot.symbol === split.symbol && !r.lot.notTracked && (r.inWealthfolio || view.preHistory.has(r.lot.key))).map((r) => r.lot.key);
+  if (keys.length === 0) return "unknown";
+  const sum = (held: ReadonlyMap<string, number>) => keys.reduce((a, k) => a + (held.get(k) ?? 0), 0);
+  const asIs = sum(view.held);
+  const stored = data.sales.filter((s) => !s.cover);
+  const out = applySplit({ awards: data.awards, offerings: data.offerings, sales: stored }, { ...split, future: false });
+  const changed = new Map(out.sales.map((s) => [s.id, s]));
+  const restated = sum(heldByLot(lotsFromData(out.awards, out.offerings), [...stored.map((s) => changed.get(s.id) ?? s), ...coverSales(out.awards)]));
+  const near = (x: number) => Math.abs(x - wf) < 1e-6;
+  if (near(restated) && !near(asIs)) return "apply";
+  if (near(asIs) && !near(restated)) return "accounted";
+  return "unknown";
 }
 
 // ------------------------------------------------------------------ activity timeline

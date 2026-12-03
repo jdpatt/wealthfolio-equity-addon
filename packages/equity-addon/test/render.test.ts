@@ -67,6 +67,7 @@ async function props(): Promise<TabProps> {
     skipPurchase: noopFn,
     acceptDifference: noopFn,
     openSplit: noopFn,
+    noteSplit: noopFn,
     dropLink: noopFn,
     unmapSale: noopFn,
     log: noopFn,

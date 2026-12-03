@@ -192,7 +192,7 @@ function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit }: 
                   <li key={`${sp.symbol}|${sp.date}`} className="flex items-center justify-between gap-3">
                     <span className="tabular-nums">
                       {sp.symbol} {splitLabel(sp.ratio)} on {fmtDate(sp.date)}
-                      {sp.undone ? " (undone)" : sp.future ? " (unvested restated too)" : ""}
+                      {sp.undone ? " (undone)" : sp.recordOnly ? " (records were already post-split)" : sp.future ? " (unvested restated too)" : ""}
                     </span>
                     {sp.undone ? (
                       <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => onApplySplit(sp)}>
@@ -219,7 +219,7 @@ function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit }: 
                 ))}
               </ul>
               <p className="text-muted-foreground text-xs">
-                Splits found in Wealthfolio are applied automatically. Undo restates the records back and stops that; Apply again lets you choose whether unvested vests are
+                Splits found in Wealthfolio are applied, or only noted when your records already match its post-split holding. Undo restates the records back and stops that; Apply again lets you choose whether unvested vests are
                 restated. Record a split Wealthfolio doesn't have from the ⋮ menu.
               </p>
             </section>

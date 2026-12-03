@@ -161,14 +161,14 @@ export function App({ runtime }: { runtime: Runtime }) {
         const all = settings.splits ?? [];
         if (all.some((s) => same(s) && !s.undone)) throw new Error(`A ${split.symbol} split on ${split.date} is already applied`);
         const { undone: _u, ...active } = split;
-        await rescale(active);
+        if (!active.recordOnly) await rescale(active);
         await runtime.repo.saveSettings({ ...settings, splits: [...all.filter((s) => !same(s)), active].sort((a, b) => (a.date < b.date ? -1 : 1)) });
         await afterWrite(false);
       },
       async undoSplit(split) {
         const settings = await runtime.repo.getSettings();
         if (split.undone) return;
-        await rescale({ ...split, ratio: 1 / split.ratio });
+        if (!split.recordOnly) await rescale({ ...split, ratio: 1 / split.ratio });
         // Kept as undone, so a split Wealthfolio still has is not applied again automatically.
         await runtime.repo.saveSettings({
           ...settings,

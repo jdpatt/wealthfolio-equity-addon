@@ -54,7 +54,7 @@ import {
 } from "equity-core";
 import { listActivities, toAccountActivity, writableAccounts, writeLotNote, type HostAccount, type HostActivity } from "../activities";
 import { fmtCurrency, fmtDate, fmtPrice, fmtShares } from "../format";
-import { heldMismatches, holdingLabel, lotsView, splitLabel, todoItems, type DuePurchase, type LotsView, type SkippedItem, type TodoItem } from "../lotsView";
+import { heldMismatches, holdingLabel, lotsView, splitDecision, splitLabel, todoItems, type DuePurchase, type LotsView, type SkippedItem, type TodoItem } from "../lotsView";
 import type { Runtime } from "../runtime";
 import { currentPriceFor, describeError, needsInput, parseNumber, snoozeVest, vestRow, type PricingCtx } from "../viewModel";
 import type { MenuAction } from "./menus";
@@ -102,6 +102,8 @@ export interface Sync {
   acceptDifference(symbol: string, addon: number, wealthfolio: number): void;
   /** Opens the stock split dialog, prefilled from a split found in Wealthfolio or blank. */
   openSplit(split: StockSplit | null): void;
+  /** Records a split without restating the records (they are already in post-split shares). */
+  noteSplit(split: StockSplit): void;
   /** Removes a link to an activity that is no longer in the equity account. */
   dropLink(lot: Lot, activityId: string): void;
   /** Removes the sale records of one Wealthfolio SELL; it is offered for mapping again if it still exists. */
@@ -254,18 +256,29 @@ export function useSync(p: {
     });
   }, [view.autoLinks, view.mapping, actions, run]);
 
-  // A split Wealthfolio has for a tracked symbol is applied right away (unvested restated too); Undo is in Settings.
+  // A split Wealthfolio has for a tracked symbol is handled once its holding shows which way the records
+  // are: restated when they are still pre-split, only noted when they already are post-split. Otherwise
+  // it stays in the review list for the owner. Undo is in Settings.
   const splitsDone = useRef<string>("");
   useEffect(() => {
-    if (view.newSplits.length === 0) return;
-    const key = JSON.stringify(view.newSplits);
+    if (view.newSplits.length === 0 || !holdings) return;
+    const key = JSON.stringify([view.newSplits, [...holdings]]);
     if (splitsDone.current === key) return;
     splitsDone.current = key;
+    const decided = view.newSplits.map((s) => ({ split: s, how: splitDecision(data, view, s, holdings) })).filter((d) => d.how !== "unknown");
+    if (decided.length === 0) return;
     void run(async () => {
-      for (const split of view.newSplits) await actions.applySplit({ ...split, future: true });
-      return `Applied ${view.newSplits.map((s) => `the ${splitLabel(s.ratio)} ${s.symbol} split of ${fmtDate(s.date)}`).join(" and ")} from Wealthfolio: vests, purchases and sales before it, and unvested vests and expected purchases, are now in post-split shares. If your unvested vests were already updated, undo it in Settings and apply it again without them.`;
+      for (const d of decided) await actions.applySplit(d.how === "apply" ? { ...d.split, future: true } : { ...d.split, recordOnly: true });
+      return decided
+        .map((d) =>
+          d.how === "apply"
+            ? `Applied the ${splitLabel(d.split.ratio)} ${d.split.symbol} split of ${fmtDate(d.split.date)}: records before it, and unvested vests and expected purchases, are now in post-split shares, matching Wealthfolio's holding.`
+            : `Noted the ${splitLabel(d.split.ratio)} ${d.split.symbol} split of ${fmtDate(d.split.date)}: your records already match Wealthfolio's post-split holding, so they were not changed.`,
+        )
+        .join(" ")
+        .concat(" Undo in Settings if that is wrong.");
     });
-  }, [view.newSplits, actions, run]);
+  }, [view, holdings, data, actions, run]);
 
   const doLog = () =>
     run(async () => {
@@ -611,6 +624,11 @@ export function useSync(p: {
       }),
     recordPurchase: setDue,
     openSplit: (split) => setSplitDraft(split ?? "new"),
+    noteSplit: (split) =>
+      void run(async () => {
+        await actions.applySplit({ ...split, recordOnly: true });
+        return `Noted the ${splitLabel(split.ratio)} ${split.symbol} split; your records were not changed. Undo in Settings.`;
+      }),
     skipPurchase: ({ offering, purchase }) =>
       void run(async () => {
         await actions.saveOffering({ ...offering, purchases: offering.purchases.map((x) => (x.id === purchase.id ? { ...x, status: "skipped" as const, notTracked: true as const } : x)) });
@@ -971,9 +989,9 @@ function SplitBody(p: { draft: StockSplit | null; symbols: readonly string[]; on
   return (
     <div role="form" className="space-y-4" onKeyDown={submitOnEnter(() => void save())}>
       <DialogHeader>
-        <DialogTitle>{p.draft ? `Apply the ${p.draft.symbol} stock split again` : "Record a stock split"}</DialogTitle>
+        <DialogTitle>{p.draft ? `Apply the ${p.draft.symbol} stock split` : "Record a stock split"}</DialogTitle>
         <DialogDescription>
-          {p.draft ? "" : "For a split Wealthfolio doesn't have; splits in the equity account are applied automatically. "}Vests, purchases and sales before the date are restated in today's shares: shares x ratio, prices / ratio. Values
+          {p.draft ? "" : "For a split Wealthfolio doesn't have; splits in the equity account are handled automatically when its holding shows how. "}Vests, purchases and sales before the date are restated in today's shares: shares x ratio, prices / ratio. Values
           and gains don't change. This changes only the addon; Wealthfolio applies its own split activity.
         </DialogDescription>
       </DialogHeader>

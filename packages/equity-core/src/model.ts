@@ -131,6 +131,8 @@ export interface EsppPurchase {
   totalPaid: number;
   qualifyingDate: ISODate;
   status: VestStatus;
+  /** Wealthfolio activities recording these shares (logged by the addon or linked). */
+  activityIds?: string[];
 }
 
 export interface EsppOffering {

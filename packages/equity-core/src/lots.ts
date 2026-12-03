@@ -1,0 +1,470 @@
+/**
+ * Lots: shares that really arrived (confirmed RSU vests, confirmed ESPP purchases), how they map to
+ * Wealthfolio activities, and how sales are allocated to them. Pure; no SDK types. The addon adapter
+ * maps `ActivityPlanRow` to the host's ActivityImport and host activities to `AccountActivity`.
+ */
+import { addDays, addYears, daysBetween, type ISODate } from "./dates.js";
+import { esppIncomeSplit, esppQualifyingDate, type EsppLot } from "./espp.js";
+import { roundMoney, type Award, type EsppOffering, type SaleEvent } from "./model.js";
+import { rsuRealizedGain } from "./rsu.js";
+
+export type LotType = "rsu" | "espp";
+
+export interface Lot {
+  /** `rsu:<vestId>` or `espp:<purchaseId>`; matches `${SaleEvent.sourceType}:${SaleEvent.sourceId}`. */
+  key: string;
+  type: LotType;
+  sourceId: string;
+  /** Award id or offering id. */
+  parentId: string;
+  symbol: string;
+  /** Vest date or purchase date. */
+  acquired: ISODate;
+  /** Shares delivered: net of withholding for RSU, bought for ESPP. */
+  shares: number;
+  /** Per share: FMV at vest for RSU, price paid for ESPP. */
+  cost: number;
+  activityIds: readonly string[];
+  /** ESPP only: the inputs of the income split. */
+  espp?: EsppLot;
+}
+
+export const lotKey = (type: LotType, sourceId: string): string => `${type}:${sourceId}`;
+const saleLotKey = (s: Pick<SaleEvent, "sourceType" | "sourceId">) => lotKey(s.sourceType, s.sourceId);
+const EPS = 1e-6;
+
+/** Lots from confirmed vests and purchases, oldest first. Forecast, awaiting and skipped items are not lots. */
+export function lotsFromData(awards: readonly Award[], offerings: readonly EsppOffering[]): Lot[] {
+  const lots: Lot[] = [];
+  for (const a of awards) {
+    for (const v of a.vests) {
+      if (v.status !== "confirmed") continue;
+      const shares = (v.actualShares ?? v.shares) - (v.actualSharesWithheld ?? v.estSharesWithheld);
+      if (!(shares > 0)) continue;
+      lots.push({
+        key: lotKey("rsu", v.id),
+        type: "rsu",
+        sourceId: v.id,
+        parentId: a.id,
+        symbol: a.symbol,
+        acquired: v.vestDate,
+        shares,
+        cost: v.actualFmv ?? v.estFmv,
+        activityIds: v.activityIds,
+      });
+    }
+  }
+  for (const o of offerings) {
+    for (const p of o.purchases) {
+      if (p.status !== "confirmed" || !(p.shares > 0)) continue;
+      lots.push({
+        key: lotKey("espp", p.id),
+        type: "espp",
+        sourceId: p.id,
+        parentId: o.id,
+        symbol: o.symbol,
+        acquired: p.purchaseDate,
+        shares: p.shares,
+        cost: p.price,
+        activityIds: p.activityIds ?? [],
+        espp: {
+          offeringDate: o.offeringDate,
+          offeringFmv: o.offeringFmv,
+          discountPct: o.discountPct,
+          purchaseDate: p.purchaseDate,
+          purchaseFmv: p.purchaseFmv,
+          price: p.price,
+          shares: p.shares,
+        },
+      });
+    }
+  }
+  return lots.sort((x, y) => (x.acquired < y.acquired ? -1 : x.acquired > y.acquired ? 1 : x.key < y.key ? -1 : 1));
+}
+
+/** Shares sold per lot key, from stored sales. */
+export function soldByLot(sales: readonly SaleEvent[]): Map<string, number> {
+  const m = new Map<string, number>();
+  for (const s of sales) m.set(saleLotKey(s), (m.get(saleLotKey(s)) ?? 0) + s.shares);
+  return m;
+}
+
+/** Shares still held per lot key (never below 0). */
+export function heldByLot(lots: readonly Lot[], sales: readonly SaleEvent[]): Map<string, number> {
+  const sold = soldByLot(sales);
+  return new Map(lots.map((l) => [l.key, Math.max(0, l.shares - (sold.get(l.key) ?? 0))]));
+}
+
+// ------------------------------------------------------------- delivery groups and the activity plan
+
+/** Lots delivered together: same type, symbol, date and per-share cost (same-day RSU vests from several awards). */
+export interface DeliveryGroup {
+  /** Stable for a given set of lots; used as the import `sourceRecordId`. */
+  id: string;
+  type: LotType;
+  symbol: string;
+  date: ISODate;
+  unitPrice: number;
+  shares: number;
+  lots: Lot[];
+}
+
+/** FNV-1a 32-bit, hex. Short, stable ids; not for security. */
+export function shortHash(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
+
+/**
+ * Groups lots into deliveries. ESPP lots are one group each (`espp:<purchaseId>`). RSU lots group by
+ * symbol, date and FMV; the id hashes the sorted vest ids, so a different set of vests on the same date
+ * (one logged earlier, one confirmed later) never reuses an id the host would de-duplicate.
+ */
+export function deliveryGroups(lots: readonly Lot[]): DeliveryGroup[] {
+  const groups = new Map<string, DeliveryGroup>();
+  for (const l of lots) {
+    const k = l.type === "espp" ? l.key : `rsu|${l.symbol}|${l.acquired}|${l.cost}`;
+    const g = groups.get(k);
+    if (g) {
+      g.lots.push(l);
+      g.shares += l.shares;
+    } else groups.set(k, { id: "", type: l.type, symbol: l.symbol, date: l.acquired, unitPrice: l.cost, shares: l.shares, lots: [l] });
+  }
+  const out = [...groups.values()];
+  for (const g of out) {
+    g.id =
+      g.type === "espp"
+        ? `espp:${g.lots[0]!.sourceId}`
+        : `vest:${g.symbol}:${g.date}:${shortHash(g.lots.map((l) => l.sourceId).sort().join(","))}`;
+  }
+  return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1));
+}
+
+/** Lots not yet in Wealthfolio (no activity id), grouped into deliveries. */
+export function pendingGroups(lots: readonly Lot[]): DeliveryGroup[] {
+  return deliveryGroups(lots.filter((l) => l.activityIds.length === 0));
+}
+
+/** One activity to write: an external TRANSFER_IN of the delivered shares. */
+export interface ActivityPlanRow {
+  sourceRecordId: string;
+  activityType: "TRANSFER_IN";
+  symbol: string;
+  date: ISODate;
+  quantity: number;
+  unitPrice: number;
+  isExternal: true;
+  lotKeys: string[];
+  comment: string;
+}
+
+export function activityPlan(groups: readonly DeliveryGroup[]): ActivityPlanRow[] {
+  return groups.map((g) => ({
+    sourceRecordId: g.id,
+    activityType: "TRANSFER_IN",
+    symbol: g.symbol,
+    date: g.date,
+    quantity: g.shares,
+    unitPrice: g.unitPrice,
+    isExternal: true,
+    lotKeys: g.lots.map((l) => l.key),
+    comment: g.type === "espp" ? `ESPP purchase ${g.date}` : `RSU vest ${g.date}`,
+  }));
+}
+
+/** Records `activityId` on the vests and purchases behind `lotKeys`. Returns new arrays; inputs are untouched. */
+export function attachActivity(
+  awards: readonly Award[],
+  offerings: readonly EsppOffering[],
+  lotKeys: readonly string[],
+  activityId: string,
+): { awards: Award[]; offerings: EsppOffering[] } {
+  const keys = new Set(lotKeys);
+  const add = (ids: readonly string[] | undefined) => (ids?.includes(activityId) ? [...ids] : [...(ids ?? []), activityId]);
+  return {
+    awards: awards.map((a) => ({
+      ...a,
+      vests: a.vests.map((v) => (keys.has(lotKey("rsu", v.id)) ? { ...v, activityIds: add(v.activityIds) } : v)),
+    })),
+    offerings: offerings.map((o) => ({
+      ...o,
+      purchases: o.purchases.map((p) => (keys.has(lotKey("espp", p.id)) ? { ...p, activityIds: add(p.activityIds) } : p)),
+    })),
+  };
+}
+
+// ------------------------------------------------------------- account activities (host rows, normalized)
+
+export interface AccountActivity {
+  id: string;
+  /** Host activity type, e.g. TRANSFER_IN, BUY, SELL. */
+  type: string;
+  symbol: string;
+  date: ISODate;
+  quantity: number;
+  unitPrice: number;
+  comment?: string | null;
+}
+
+export interface LinkCandidate {
+  activity: AccountActivity;
+  /** Days from the delivery date to the activity date (negative = earlier). */
+  dayOffset: number;
+  /** exact: quantity equals the group's shares; partial: smaller (one of several deposits); other: larger. */
+  quantityMatch: "exact" | "partial" | "other";
+}
+
+/**
+ * Activities that could already record a pending delivery: TRANSFER_IN or BUY of the symbol within
+ * `windowDays`, not already linked to a lot. Best first (exact quantity, then nearest date). Never applied
+ * automatically; the owner accepts a match.
+ */
+export function linkCandidates(
+  group: DeliveryGroup,
+  activities: readonly AccountActivity[],
+  linkedIds: ReadonlySet<string>,
+  windowDays = 3,
+): LinkCandidate[] {
+  const out: LinkCandidate[] = [];
+  for (const a of activities) {
+    if (linkedIds.has(a.id) || a.symbol !== group.symbol) continue;
+    if (a.type !== "TRANSFER_IN" && a.type !== "BUY") continue;
+    const dayOffset = daysBetween(group.date, a.date);
+    if (Math.abs(dayOffset) > windowDays) continue;
+    const quantityMatch = Math.abs(a.quantity - group.shares) < EPS ? "exact" : a.quantity < group.shares ? "partial" : "other";
+    out.push({ activity: a, dayOffset, quantityMatch });
+  }
+  const rank = { exact: 0, partial: 1, other: 2 } as const;
+  return out.sort((x, y) => rank[x.quantityMatch] - rank[y.quantityMatch] || Math.abs(x.dayOffset) - Math.abs(y.dayOffset) || (x.activity.id < y.activity.id ? -1 : 1));
+}
+
+/** Every activity id already recorded on a lot. */
+export const linkedActivityIds = (lots: readonly Lot[]): Set<string> => new Set(lots.flatMap((l) => l.activityIds));
+
+// ------------------------------------------------------------- lot notes and sale allocation
+
+export interface LotNoteToken {
+  type: LotType;
+  date: ISODate;
+  shares?: number;
+}
+
+const NOTE_RE = /\blot:(rsu|espp):(\d{4}-\d{2}-\d{2})(?:=(\d+(?:\.\d+)?))?/gi;
+
+/** Tokens like `lot:RSU:2026-09-16=229` in a SELL comment. Case-insensitive; other text is ignored. */
+export function parseLotNote(comment: string | null | undefined): LotNoteToken[] {
+  if (!comment) return [];
+  const out: LotNoteToken[] = [];
+  for (const m of comment.matchAll(NOTE_RE)) {
+    const t: LotNoteToken = { type: m[1]!.toLowerCase() as LotType, date: m[2]! };
+    if (m[3] !== undefined) t.shares = Number(m[3]);
+    out.push(t);
+  }
+  return out;
+}
+
+/** Puts `note` into a comment in place of any lot tokens already there; other text is kept. */
+export function withLotNote(comment: string | null | undefined, note: string): string {
+  const kept = (comment ?? "").replace(NOTE_RE, "").replace(/\s+/g, " ").trim();
+  return kept ? `${kept} ${note}` : note;
+}
+
+/** Writes tokens back as note text, e.g. for appending to a SELL comment after picking by hand. */
+export function formatLotNote(tokens: readonly LotNoteToken[]): string {
+  return tokens.map((t) => `lot:${t.type.toUpperCase()}:${t.date}${t.shares !== undefined ? `=${t.shares}` : ""}`).join(" ");
+}
+
+export interface Allocation {
+  lotKey: string;
+  shares: number;
+}
+
+export type AllocationResult = { ok: true; allocations: Allocation[] } | { ok: false; reason: string };
+
+/**
+ * Turns a SELL's lot note into allocations against `held`. A token's shares are spread over the lots
+ * acquired that day, largest held first; those lots must share one per-share cost, or the split would
+ * change the gain and the owner has to pick. Any problem returns a reason instead (needs mapping).
+ */
+export function allocateFromNote(sale: AccountActivity, lots: readonly Lot[], held: ReadonlyMap<string, number>): AllocationResult {
+  const tokens = parseLotNote(sale.comment);
+  if (tokens.length === 0) return { ok: false, reason: "No lot note" };
+  if (tokens.length > 1 && tokens.some((t) => t.shares === undefined))
+    return { ok: false, reason: "With more than one lot, each lot needs =shares" };
+  const wanted = tokens.map((t) => ({ ...t, shares: t.shares ?? sale.quantity }));
+  const total = wanted.reduce((a, t) => a + t.shares, 0);
+  if (Math.abs(total - sale.quantity) > EPS) return { ok: false, reason: `Lot note covers ${total} shares; the sale has ${sale.quantity}` };
+
+  const left = new Map(held);
+  const allocations: Allocation[] = [];
+  for (const t of wanted) {
+    const label = `${t.type.toUpperCase()} ${t.date}`;
+    const cands = lots.filter((l) => l.type === t.type && l.acquired === t.date && l.symbol === sale.symbol);
+    if (cands.length === 0) return { ok: false, reason: `No ${label} lot` };
+    if (t.date > sale.date) return { ok: false, reason: `${label} lot is after the sale` };
+    if (cands.some((l) => Math.abs(l.cost - cands[0]!.cost) > EPS)) return { ok: false, reason: `${label} lots have different costs; pick by hand` };
+    let need = t.shares;
+    for (const l of [...cands].sort((x, y) => (left.get(y.key) ?? 0) - (left.get(x.key) ?? 0) || (x.key < y.key ? -1 : 1))) {
+      const take = Math.min(need, left.get(l.key) ?? 0);
+      if (take <= EPS) continue;
+      allocations.push({ lotKey: l.key, shares: take });
+      left.set(l.key, (left.get(l.key) ?? 0) - take);
+      need -= take;
+      if (need <= EPS) break;
+    }
+    if (need > EPS) return { ok: false, reason: `${label}: only ${t.shares - need} of ${t.shares} shares held` };
+  }
+  return { ok: true, allocations };
+}
+
+/**
+ * Checks a hand-picked allocation: lots exist, are of the sale's symbol and not after it, don't exceed
+ * held, and add up to the sale. Returns a reason, or null when valid.
+ */
+export function checkAllocation(sale: AccountActivity, allocations: readonly Allocation[], lots: readonly Lot[], held: ReadonlyMap<string, number>): string | null {
+  const byKey = new Map(lots.map((l) => [l.key, l]));
+  let total = 0;
+  for (const a of allocations) {
+    const l = byKey.get(a.lotKey);
+    if (!l || l.symbol !== sale.symbol) return `Unknown lot ${a.lotKey}`;
+    if (!(a.shares > 0)) return "Shares must be positive";
+    if (l.acquired > sale.date) return `Lot ${l.acquired} is after the sale`;
+    if (a.shares > (held.get(l.key) ?? 0) + EPS) return `Lot ${l.acquired} holds only ${held.get(l.key) ?? 0} shares`;
+    total += a.shares;
+  }
+  return Math.abs(total - sale.quantity) > EPS ? `Allocated ${total} of ${sale.quantity} shares` : null;
+}
+
+/** Stored sale records for an allocation. Ids are stable per (activity, lot), so saving twice replaces. */
+export function applyAllocation(sale: AccountActivity, allocations: readonly Allocation[]): SaleEvent[] {
+  return allocations.map((a) => {
+    const [type, sourceId] = [a.lotKey.slice(0, a.lotKey.indexOf(":")) as LotType, a.lotKey.slice(a.lotKey.indexOf(":") + 1)];
+    return {
+      id: `s-${shortHash(sale.id)}-${shortHash(a.lotKey)}`,
+      sourceType: type,
+      sourceId,
+      sellDate: sale.date,
+      shares: a.shares,
+      sellPrice: sale.unitPrice,
+      activityId: sale.id,
+    };
+  });
+}
+
+/** Lot tokens describing an allocation (by acquisition date), for writing back to the SELL comment. */
+export function allocationNote(allocations: readonly Allocation[], lots: readonly Lot[]): string {
+  const byKey = new Map(lots.map((l) => [l.key, l]));
+  const merged = new Map<string, LotNoteToken>();
+  for (const a of allocations) {
+    const l = byKey.get(a.lotKey);
+    if (!l) continue;
+    const k = `${l.type}|${l.acquired}`;
+    const t = merged.get(k);
+    if (t) t.shares = (t.shares ?? 0) + a.shares;
+    else merged.set(k, { type: l.type, date: l.acquired, shares: a.shares });
+  }
+  return formatLotNote([...merged.values()]);
+}
+
+export interface SaleMapping {
+  /** New sale records for SELLs whose note mapped cleanly. */
+  linked: SaleEvent[];
+  /** SELLs the owner has to map by hand, with the reason. */
+  needsMapping: { activity: AccountActivity; reason: string }[];
+}
+
+/**
+ * Maps the account's SELL activities that aren't linked yet, oldest first, so each sale sees what the
+ * earlier ones left. Existing sales (any with an `activityId`) are kept and count against held.
+ */
+export function mapSales(lots: readonly Lot[], existing: readonly SaleEvent[], activities: readonly AccountActivity[]): SaleMapping {
+  const symbols = new Set(lots.map((l) => l.symbol));
+  const done = new Set(existing.map((s) => s.activityId).filter((x): x is string => !!x));
+  const held = heldByLot(lots, existing);
+  const linked: SaleEvent[] = [];
+  const needsMapping: SaleMapping["needsMapping"] = [];
+  const sells = activities.filter((a) => a.type === "SELL" && symbols.has(a.symbol) && !done.has(a.id)).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1));
+  for (const a of sells) {
+    const r = allocateFromNote(a, lots, held);
+    if (!r.ok) {
+      needsMapping.push({ activity: a, reason: r.reason });
+      continue;
+    }
+    for (const al of r.allocations) held.set(al.lotKey, (held.get(al.lotKey) ?? 0) - al.shares);
+    linked.push(...applyAllocation(a, r.allocations));
+  }
+  return { linked, needsMapping };
+}
+
+// ------------------------------------------------------------- lot summary
+
+export type LotHolding = "held" | "partly-sold" | "sold";
+
+export interface LotRow {
+  lot: Lot;
+  inWealthfolio: boolean;
+  sold: number;
+  held: number;
+  /** Cost of the held shares. */
+  heldCost: number;
+  heldValue: number | null;
+  unrealizedGain: number | null;
+  /** Sell − cost over linked sales. */
+  realizedGain: number;
+  /** ESPP sales only: the ordinary-income part of realizedGain. */
+  realizedOrdinary: number;
+  holding: LotHolding;
+  /** First day a sale is long-term. */
+  longTermDate: ISODate;
+  /** ESPP only: first day a sale is a qualifying disposition. */
+  qualifyingDate?: ISODate;
+  /** Days from today to the next of those dates still ahead, else null. */
+  daysToNextMilestone: number | null;
+}
+
+/** First day a sale is long-term (more than one year after acquisition). */
+export const longTermFrom = (acquired: ISODate): ISODate => addDays(addYears(acquired, 1), 1);
+
+export function lotSummary(lots: readonly Lot[], sales: readonly SaleEvent[], priceOf: (symbol: string) => number | null, today: ISODate): LotRow[] {
+  const byLot = new Map<string, SaleEvent[]>();
+  for (const s of sales) byLot.set(saleLotKey(s), [...(byLot.get(saleLotKey(s)) ?? []), s]);
+  return lots.map((lot) => {
+    const ls = byLot.get(lot.key) ?? [];
+    const sold = ls.reduce((a, s) => a + s.shares, 0);
+    const held = Math.max(0, lot.shares - sold);
+    let realizedGain = 0;
+    let realizedOrdinary = 0;
+    for (const s of ls) {
+      if (lot.espp) {
+        const split = esppIncomeSplit({ ...lot.espp, shares: s.shares }, s.sellDate, s.sellPrice);
+        realizedGain += split.totalGain;
+        realizedOrdinary += split.ordinaryIncome;
+      } else realizedGain += rsuRealizedGain(s, lot.cost);
+    }
+    const price = priceOf(lot.symbol);
+    const heldCost = roundMoney(held * lot.cost);
+    const heldValue = price == null ? null : roundMoney(held * price);
+    const longTermDate = longTermFrom(lot.acquired);
+    const qualifyingDate = lot.espp ? esppQualifyingDate(lot.espp.offeringDate, lot.acquired) : undefined;
+    const ahead = [longTermDate, qualifyingDate].filter((d): d is ISODate => !!d && d > today).sort();
+    return {
+      lot,
+      inWealthfolio: lot.activityIds.length > 0,
+      sold,
+      held,
+      heldCost,
+      heldValue,
+      unrealizedGain: heldValue == null ? null : roundMoney(heldValue - heldCost),
+      realizedGain: roundMoney(realizedGain),
+      realizedOrdinary: roundMoney(realizedOrdinary),
+      holding: held <= EPS ? "sold" : sold > EPS ? "partly-sold" : "held",
+      longTermDate,
+      qualifyingDate,
+      daysToNextMilestone: held > EPS && ahead.length > 0 ? daysBetween(today, ahead[0]!) : null,
+    };
+  });
+}

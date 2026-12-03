@@ -33,8 +33,10 @@ export interface Actions {
   sellInWealthfolio(account: HostAccount, row: ActivityPlanRow): Promise<string>;
   /** Applies a stock split to the addon's records (only remembers it with `recordOnly`). Addon only. */
   applySplit(split: StockSplit): Promise<void>;
-  /** Reverses an applied split. */
+  /** Reverses an applied split and keeps it as undone. */
   undoSplit(split: StockSplit): Promise<void>;
+  /** Reverses a split (unless undone or record-only) and drops it, e.g. when Wealthfolio's split was deleted. */
+  forgetSplit(split: StockSplit): Promise<void>;
   /** Marks the vests/purchases behind lot keys as not tracked in Wealthfolio (or tracked again). Addon-only. */
   setNotTracked(keys: readonly string[], on: boolean): Promise<void>;
   removeSale(sale: SaleEvent): Promise<void>;

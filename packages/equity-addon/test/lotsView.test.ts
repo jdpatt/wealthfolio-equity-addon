@@ -204,14 +204,26 @@ describe("stock splits in the view", () => {
   it("a SPLIT in Wealthfolio not yet applied is a review item first, and holds back the held check", () => {
     const acts: AccountActivity[] = [act("w-1", "TRANSFER_IN", "2025-03-15", 70), { id: "sp", type: "SPLIT", symbol: "ACME", date: "2025-08-01", quantity: 0, unitPrice: 0, ratio: 2 }];
     const v = lotsView({ awards: AWARDS, offerings: [], sales: [] }, acts, () => 100, "2026-01-01");
-    expect(v.newSplits).toEqual([{ symbol: "ACME", date: "2025-08-01", ratio: 2 }]);
+    expect(v.newSplits).toEqual([{ symbol: "ACME", date: "2025-08-01", ratio: 2, activityId: "sp" }]);
     const todos = todoItems(v, [], null, [{ symbol: "ACME", addon: 140, wealthfolio: 280 }]);
     expect(todos[0]!.kind).toBe("split");
     expect(todos.some((t) => t.kind === "reconcile")).toBe(false);
     const applied = lotsView({ awards: AWARDS, offerings: [], sales: [] }, acts, () => 100, "2026-01-01", { splits: [{ symbol: "ACME", date: "2025-08-01", ratio: 2 }] });
     expect(applied.newSplits).toEqual([]);
     // An undone split is not offered (or auto-applied) again.
-    expect(lotsView({ awards: AWARDS, offerings: [], sales: [] }, acts, () => 100, "2026-01-01", { splits: [{ symbol: "ACME", date: "2025-08-01", ratio: 2, undone: true }] }).newSplits).toEqual([]);
+    expect(lotsView({ awards: AWARDS, offerings: [], sales: [] }, acts, () => 100, "2026-01-01", { splits: [{ symbol: "ACME", date: "2025-08-01", ratio: 2, undone: true, activityId: "sp" }] }).newSplits).toEqual([]);
+  });
+
+  it("a split deleted or changed in Wealthfolio is taken back; one on the same date with another ratio is new", () => {
+    const applied = [{ symbol: "ACME", date: "2025-08-01", ratio: 4, activityId: "old" }];
+    const gone = lotsView({ awards: AWARDS, offerings: [], sales: [] }, [act("w-1", "TRANSFER_IN", "2025-03-15", 70)], () => 100, "2026-01-01", { splits: applied });
+    expect(gone.removedSplits).toEqual(applied);
+    const acts: AccountActivity[] = [act("w-1", "TRANSFER_IN", "2025-03-15", 70), { id: "new", type: "SPLIT", symbol: "ACME", date: "2025-08-01", quantity: 0, unitPrice: 0, ratio: 2 }];
+    const swapped = lotsView({ awards: AWARDS, offerings: [], sales: [] }, acts, () => 100, "2026-01-01", { splits: applied });
+    expect([swapped.removedSplits.length, swapped.newSplits.map((s) => s.activityId)]).toEqual([1, ["new"]]);
+    // A split recorded in the addon (no activity id) matches Wealthfolio's by symbol, date and ratio.
+    const manual = lotsView({ awards: AWARDS, offerings: [], sales: [] }, acts, () => 100, "2026-01-01", { splits: [{ symbol: "ACME", date: "2025-08-01", ratio: 2 }] });
+    expect([manual.newSplits, manual.removedSplits]).toEqual([[], []]);
   });
 });
 
@@ -235,5 +247,18 @@ describe("splitDecision", () => {
     const v = lotsView(data, acts, () => 100, "2026-01-01");
     expect(splitDecision(data, v, SPLIT, new Map([["ACME", 100]]))).toBe("unknown");
     expect(splitDecision(data, v, SPLIT, new Map())).toBe("unknown");
+  });
+});
+
+describe("splits in Activity", () => {
+  it("lists applied splits with their Wealthfolio activity; undone ones are left out", () => {
+    const acts: AccountActivity[] = [{ id: "sp", type: "SPLIT", symbol: "ACME", date: "2025-08-01", quantity: 0, unitPrice: 0, ratio: 2 }];
+    const v = lotsView({ awards: AWARDS, offerings: [], sales: [] }, acts, () => 100, "2026-01-01");
+    const rows = activityRows(v, { awards: AWARDS, offerings: [] }, acts, [
+      { symbol: "ACME", date: "2025-08-01", ratio: 2, activityId: "sp", future: true },
+      { symbol: "ACME", date: "2025-09-01", ratio: 3, undone: true },
+    ]);
+    const split = rows.filter((r) => r.kind === "split");
+    expect(split.map((r) => [r.date, r.source, r.wealthfolio.state])).toEqual([["2025-08-01", "2-for-1", "linked"]]);
   });
 });

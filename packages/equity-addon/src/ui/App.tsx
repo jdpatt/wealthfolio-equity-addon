@@ -117,6 +117,7 @@ export function App({ runtime }: { runtime: Runtime }) {
       for (let i = 0; i < next.awards.length; i++) if (JSON.stringify(next.awards[i]) !== JSON.stringify(awards0[i])) await runtime.repo.saveAward(next.awards[i]!);
       for (let i = 0; i < next.offerings.length; i++) if (JSON.stringify(next.offerings[i]) !== JSON.stringify(offerings0[i])) await runtime.repo.saveOffering(next.offerings[i]!);
     };
+    const sameSplit = (a: StockSplit, b: StockSplit) => a.symbol === b.symbol && a.date === b.date && a.ratio === b.ratio && a.activityId === b.activityId;
     /** Rewrites awards, offerings and stored sales for a split (or its inverse). */
     const rescale = async (split: StockSplit) => {
       const out = applySplit({ awards: await runtime.repo.listAwards(), offerings: await runtime.repo.listOfferings(), sales: await runtime.repo.listSales() }, split);
@@ -157,9 +158,9 @@ export function App({ runtime }: { runtime: Runtime }) {
       },
       async applySplit(split) {
         const settings = await runtime.repo.getSettings();
-        const same = (s: StockSplit) => s.symbol === split.symbol && s.date === split.date;
+        const same = (s: StockSplit) => (split.activityId ? s.activityId === split.activityId : !s.activityId && s.symbol === split.symbol && s.date === split.date && s.ratio === split.ratio);
         const all = settings.splits ?? [];
-        if (all.some((s) => same(s) && !s.undone)) throw new Error(`A ${split.symbol} split on ${split.date} is already applied`);
+        if (all.some((s) => same(s) && !s.undone)) throw new Error(`This ${split.symbol} split of ${split.date} is already applied`);
         const { undone: _u, ...active } = split;
         if (!active.recordOnly) await rescale(active);
         await runtime.repo.saveSettings({ ...settings, splits: [...all.filter((s) => !same(s)), active].sort((a, b) => (a.date < b.date ? -1 : 1)) });
@@ -172,8 +173,14 @@ export function App({ runtime }: { runtime: Runtime }) {
         // Kept as undone, so a split Wealthfolio still has is not applied again automatically.
         await runtime.repo.saveSettings({
           ...settings,
-          splits: (settings.splits ?? []).map((s) => (s.symbol === split.symbol && s.date === split.date ? { ...s, undone: true as const } : s)),
+          splits: (settings.splits ?? []).map((s) => (sameSplit(s, split) ? { ...s, undone: true as const } : s)),
         });
+        await afterWrite(false);
+      },
+      async forgetSplit(split) {
+        const settings = await runtime.repo.getSettings();
+        if (!split.undone && !split.recordOnly) await rescale({ ...split, ratio: 1 / split.ratio });
+        await runtime.repo.saveSettings({ ...settings, splits: (settings.splits ?? []).filter((s) => !sameSplit(s, split)) });
         await afterWrite(false);
       },
       async setNotTracked(keys, on) {

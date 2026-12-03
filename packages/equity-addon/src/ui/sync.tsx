@@ -261,6 +261,17 @@ export function useSync(p: {
   // it stays in the review list for the owner. Undo is in Settings.
   const splitsDone = useRef<string>("");
   useEffect(() => {
+    // A split deleted (or changed) in Wealthfolio is taken back first; a changed one then comes back as new.
+    if (view.removedSplits.length) {
+      const key = JSON.stringify(view.removedSplits);
+      if (splitsDone.current === key) return;
+      splitsDone.current = key;
+      void run(async () => {
+        for (const s of view.removedSplits) await actions.forgetSplit(s);
+        return `Took back ${view.removedSplits.map((s) => `the ${splitLabel(s.ratio)} ${s.symbol} split of ${fmtDate(s.date)}`).join(" and ")}: it was deleted or changed in Wealthfolio.`;
+      });
+      return;
+    }
     if (view.newSplits.length === 0 || !holdings) return;
     const key = JSON.stringify([view.newSplits, [...holdings]]);
     if (splitsDone.current === key) return;

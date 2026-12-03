@@ -44,6 +44,10 @@ export const createEnable = (today: () => string = () => localToday()): AddonEna
     log,
     setAwaiting: setLabel,
     navigate: (route) => ctx.api.navigation.navigate(route),
+    async holdings(accountId) {
+      const hs = await ctx.api.portfolio.getHoldings(accountId);
+      return hs.flatMap((h) => (h.instrument?.symbol ? [{ symbol: h.instrument.symbol, quantity: Number(h.quantity) || 0 }] : []));
+    },
     async listAccounts() {
       const accounts = await ctx.api.accounts.getAll();
       return accounts.map((a) => ({ id: a.id, name: a.name, currency: a.currency, trackingMode: a.trackingMode, isActive: a.isActive, isArchived: a.isArchived }));

@@ -36,7 +36,7 @@ async function props(): Promise<TabProps> {
     { ACME: { symbol: "ACME", assetId: null, quotes: [], status: "missing", lookupFailed: false, cachedAt: null, cachedQuotes: [] } },
     settings.manualPrices,
   );
-  const runtime = { repo, today: () => TODAY, bootError: null, prices: new PriceService({} as never), listAccounts: async () => [], activities: {} as never, addonId: "equity-comp", setAwaiting: () => {}, log: () => {}, navigate: async () => {} } as Runtime;
+  const runtime = { repo, today: () => TODAY, bootError: null, prices: new PriceService({} as never), listAccounts: async () => [], activities: {} as never, addonId: "equity-comp", setAwaiting: () => {}, log: () => {}, navigate: async () => {}, holdings: async () => [] } as Runtime;
   const noop = async () => {};
   const actions: Actions = { saveAward: noop, deleteAward: noop, saveOffering: noop, deleteOffering: noop, saveSettings: noop as (s: Settings) => Promise<void>, replaceVest: noop, reload: noop, refreshPrices: noop, applyLotChanges: noop, setNotTracked: noop, removeSale: noop, logToWealthfolio: async () => [], unmapSale: noop };
   const open: Openers = { editAward: () => {}, deleteAward: () => {}, editOffering: () => {}, deleteOffering: () => {} };
@@ -62,6 +62,9 @@ async function props(): Promise<TabProps> {
     editBeforeHistory: noopFn,
     linkGroup: noopFn,
     chooseLink: noopFn,
+    recordPurchase: noopFn,
+    skipPurchase: noopFn,
+    acceptDifference: noopFn,
     dropLink: noopFn,
     unmapSale: noopFn,
     log: noopFn,

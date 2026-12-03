@@ -157,7 +157,7 @@ export function rsuRealizedForSales(
   const perSale: RealizedResult["perSale"] = [];
   const missing: string[] = [];
   for (const s of sales) {
-    if (s.sourceType !== "rsu" || s.beforeTracking) continue; // no sale price: not a realized gain
+    if (s.sourceType !== "rsu" || s.beforeTracking || s.kind === "moved") continue; // no sale price: not a realized gain
     const vest = vestById[s.sourceId];
     if (vest === undefined) {
       missing.push(s.id);

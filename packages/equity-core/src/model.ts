@@ -77,6 +77,15 @@ export interface Settings {
   defaultAccountId: string | null;
   esppLookback: boolean; // default for new offerings
   esppRefundOnLeave: boolean;
+  /** Days around a vest date to look for the Wealthfolio transfer in or buy that recorded it. */
+  linkWindowRsuDays: number;
+  /** Same for ESPP purchases, whose deposits often arrive days later. */
+  linkWindowEsppDays: number;
+  /**
+   * Per symbol, a held-shares difference the owner has seen ("<addon>|<wealthfolio>"); hidden from
+   * review until either number changes.
+   */
+  reconcileAck: Record<string, string>;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -87,6 +96,9 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultAccountId: null,
   esppLookback: true,
   esppRefundOnLeave: false,
+  linkWindowRsuDays: 3,
+  linkWindowEsppDays: 10,
+  reconcileAck: {},
 };
 
 // ---------------------------------------------------------------- RSU
@@ -164,7 +176,15 @@ export interface SaleEvent {
   sellDate: ISODate;
   shares: number;
   sellPrice: number;
+  /** The Wealthfolio SELL or TRANSFER_OUT this came from. Absent for records entered by hand. */
   activityId?: string;
+  /**
+   * "moved": the shares left the equity account without a sale (a transfer out). No proceeds, so no
+   * realized gain; they no longer count as owned here. Absent: a sale.
+   */
+  kind?: "moved";
+  /** Hand-entered records: a short note, e.g. where the shares went. */
+  note?: string;
   /**
    * Shares that were sold or moved before Wealthfolio tracked the account. No sale price is known, so
    * they reduce held shares but are left out of realized gain. `sellDate` is the lot's acquisition date.

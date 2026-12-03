@@ -36,6 +36,9 @@ const KIND: Record<TodoItem["kind"], string> = {
   skipped: "Skipped",
   "stale-link": "Changed in Wealthfolio",
   "stale-sale": "Changed in Wealthfolio",
+  purchase: "ESPP purchase",
+  partial: "Partly linked",
+  reconcile: "Shares differ",
 };
 
 /** Amber banner while anything needs the owner; never dismissed, gone once the list is empty. */
@@ -48,7 +51,7 @@ export function ReviewBanner({ sync }: { sync: Sync }) {
       <AlertTitle className="font-normal">
         {n} {n === 1 ? "item needs" : "items need"} your attention
       </AlertTitle>
-      <AlertDescription className="text-xs">Vests to record, shares to add to Wealthfolio, sales to map to lots.</AlertDescription>
+      <AlertDescription className="text-xs">Vests and purchases to record, shares to add to Wealthfolio, sales to map to lots.</AlertDescription>
       <AlertAction>
         <Button size="sm" onClick={() => sync.setReviewOpen(!sync.reviewOpen)}>
           {sync.reviewOpen ? "Hide" : "Review"}
@@ -155,7 +158,7 @@ function TodoRow({ t, sync, canLog }: { t: TodoItem; sync: Sync; canLog: boolean
     <TableRow className="bg-warning/5">
       <TableCell className="relative">
         <span className="bg-warning absolute inset-y-0 start-0 w-[3px]" aria-hidden="true" />
-        {"date" in t ? fmtDate(t.date) : ""}
+        {"date" in t ? fmtDate(t.date) : t.kind === "reconcile" ? "Now" : ""}
         {"symbol" in t ? <div className="text-muted-foreground text-xs">{t.symbol}</div> : null}
       </TableCell>
       <TableCell>
@@ -173,7 +176,7 @@ function TodoRow({ t, sync, canLog }: { t: TodoItem; sync: Sync; canLog: boolean
               {primary.label}
             </Button>
           ) : null}
-          <ActionsMenu label={`More actions for ${KIND[t.kind].toLowerCase()} ${"date" in t ? t.date : ""}`} size="icon-sm" actions={menu} />
+          {menu.length ? <ActionsMenu label={`More actions for ${KIND[t.kind].toLowerCase()} ${"date" in t ? t.date : "symbol" in t ? t.symbol : ""}`} size="icon-sm" actions={menu} /> : null}
         </div>
       </TableCell>
     </TableRow>
@@ -241,7 +244,10 @@ function describe(t: TodoItem, sync: Sync, canLog: boolean): Described {
     }
     case "sale":
       return {
-        what: `Sale at ${fmtPrice(t.activity.unitPrice)}: pick the vests or purchases it came from`,
+        what:
+          t.activity.type === "TRANSFER_OUT"
+            ? "Transfer out: pick the vests or purchases the shares came from"
+            : `Sale at ${fmtPrice(t.activity.unitPrice)}: pick the vests or purchases it came from`,
         detail: t.reason,
         shares: t.activity.quantity,
         primary: { label: "Pick lots", onClick: () => sync.pickLots(t.activity) },
@@ -257,9 +263,36 @@ function describe(t: TodoItem, sync: Sync, canLog: boolean): Described {
         menu: [],
       };
     }
+    case "purchase": {
+      const { offering, purchase } = t.due;
+      return {
+        what: "ESPP purchase date passed: record what you bought",
+        detail: `Offering ${fmtDate(offering.offeringDate)} · forecast ${fmtShares(purchase.shares)} shares`,
+        shares: purchase.shares,
+        primary: { label: "Record purchase", onClick: () => sync.recordPurchase(t.due) },
+        menu: [{ label: "No purchase was made", onClick: () => sync.skipPurchase(t.due) }],
+      };
+    }
+    case "partial": {
+      const { group: g, linkedShares } = t.partial;
+      return {
+        what: `${g.type === "espp" ? "ESPP purchase" : "RSU vest"} only partly linked`,
+        detail: `Linked deposits add up to ${fmtShares(linkedShares)} of ${fmtShares(g.shares)} shares. Link the other deposit, or edit the shares if they are wrong.`,
+        shares: g.shares,
+        primary: { label: "Link another deposit", onClick: () => sync.chooseLink(g) },
+        menu: [],
+      };
+    }
+    case "reconcile":
+      return {
+        what: `This addon counts ${fmtShares(t.addon)} ${t.symbol} in the equity account; Wealthfolio holds ${fmtShares(t.wealthfolio)}`,
+        detail: "A sale, transfer or deposit may be missing on one side. Check the account's activities.",
+        primary: { label: "Open account", onClick: sync.openAccount },
+        menu: [{ label: "This difference is expected", onClick: () => sync.acceptDifference(t.symbol, t.addon, t.wealthfolio) }],
+      };
     case "stale-sale":
       return {
-        what: "A mapped sale changed in Wealthfolio",
+        what: "A mapped sale or transfer out changed in Wealthfolio",
         detail: t.stale.reason,
         shares: t.stale.shares,
         primary: { label: "Remove mapping", onClick: () => sync.unmapSale(t.stale.activityId, t.stale.sellDate) },

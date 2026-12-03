@@ -1,4 +1,4 @@
-import type { ActivityPlanRow, CoverLink, Link, Award, EsppOffering, ISODate, SaleEvent, Settings } from "equity-core";
+import type { ActivityPlanRow, CoverLink, StockSplit, Link, Award, EsppOffering, ISODate, SaleEvent, Settings } from "equity-core";
 import type { HostAccount, LogResult } from "../activities";
 import type { PriceMap } from "../prices";
 import type { Runtime } from "../runtime";
@@ -31,6 +31,10 @@ export interface Actions {
   logToWealthfolio(account: HostAccount, plan: readonly ActivityPlanRow[]): Promise<LogResult[]>;
   /** Writes one SELL from a lot (owner click, after a confirmation) and maps it to that lot. Returns the activity id. */
   sellInWealthfolio(account: HostAccount, row: ActivityPlanRow): Promise<string>;
+  /** Applies a stock split to the addon's records and remembers it (addon only). */
+  applySplit(split: StockSplit): Promise<void>;
+  /** Reverses an applied split. */
+  undoSplit(split: StockSplit): Promise<void>;
   /** Marks the vests/purchases behind lot keys as not tracked in Wealthfolio (or tracked again). Addon-only. */
   setNotTracked(keys: readonly string[], on: boolean): Promise<void>;
   removeSale(sale: SaleEvent): Promise<void>;

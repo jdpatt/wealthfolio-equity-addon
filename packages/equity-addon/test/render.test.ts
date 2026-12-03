@@ -39,7 +39,7 @@ async function props(): Promise<TabProps> {
   );
   const runtime = { repo, today: () => TODAY, bootError: null, prices: new PriceService({} as never), listAccounts: async () => [], activities: {} as never, addonId: "equity-comp", setAwaiting: () => {}, log: () => {}, navigate: async () => {}, holdings: async () => [], onPortfolioUpdated: () => () => {} } as Runtime;
   const noop = async () => {};
-  const actions: Actions = { saveAward: noop, deleteAward: noop, saveOffering: noop, deleteOffering: noop, saveSettings: noop as (s: Settings) => Promise<void>, replaceVest: noop, reload: noop, refreshPrices: noop, applyLotChanges: noop, setNotTracked: noop, removeSale: noop, logToWealthfolio: async () => [], sellInWealthfolio: async () => "", unmapSale: noop };
+  const actions: Actions = { saveAward: noop, deleteAward: noop, saveOffering: noop, deleteOffering: noop, saveSettings: noop as (s: Settings) => Promise<void>, replaceVest: noop, reload: noop, refreshPrices: noop, applyLotChanges: noop, setNotTracked: noop, removeSale: noop, logToWealthfolio: async () => [], sellInWealthfolio: async () => "", applySplit: noop, undoSplit: noop, unmapSale: noop };
   const open: Openers = { editAward: () => {}, deleteAward: () => {}, editOffering: () => {}, deleteOffering: () => {} };
   const data = { awards, offerings, settings, sales: [] };
   const view = lotsView(data, null, () => null, TODAY);
@@ -66,6 +66,7 @@ async function props(): Promise<TabProps> {
     recordPurchase: noopFn,
     skipPurchase: noopFn,
     acceptDifference: noopFn,
+    openSplit: noopFn,
     dropLink: noopFn,
     unmapSale: noopFn,
     log: noopFn,

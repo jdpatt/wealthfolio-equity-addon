@@ -4,6 +4,8 @@ import { isIsoDate, type RoundingRule, type Settings } from "equity-core";
 import { describeError, parseNumber } from "../viewModel";
 import { normSymbol } from "../prices";
 import { writableAccounts } from "../activities";
+import { fmtDate } from "../format";
+import { splitLabel } from "../lotsView";
 import type { AccountOption, Runtime } from "../runtime";
 import { DataPanel } from "./DataPanel";
 import { ErrorList, Field, Notice, SelectField, SwitchField, submitOnEnter } from "./parts";
@@ -179,6 +181,40 @@ function SettingsBody({ settings: s, actions, runtime, onClose }: { settings: Se
               Add manual price
             </Button>
           </section>
+
+          {(s.splits ?? []).length ? (
+            <section className="space-y-2" aria-labelledby="set-splits">
+              <h3 id="set-splits" className="text-sm font-semibold">
+                Stock splits applied
+              </h3>
+              <ul className="space-y-1 text-sm">
+                {s.splits.map((sp) => (
+                  <li key={`${sp.symbol}|${sp.date}`} className="flex items-center justify-between gap-3">
+                    <span className="tabular-nums">
+                      {sp.symbol} {splitLabel(sp.ratio)} on {fmtDate(sp.date)}
+                      {sp.future ? " (unvested restated too)" : ""}
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => {
+                        setBusy(true);
+                        actions
+                          .undoSplit(sp)
+                          .catch((e) => setErrors([describeError(e)]))
+                          .finally(() => setBusy(false));
+                      }}
+                    >
+                      Undo
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+              <p className="text-muted-foreground text-xs">Undo restates the records back. Record a new split from the ⋮ menu.</p>
+            </section>
+          ) : null}
 
           <section className="space-y-3" aria-labelledby="set-espp">
             <h3 id="set-espp" className="text-sm font-semibold">

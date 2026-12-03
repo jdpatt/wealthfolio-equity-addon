@@ -23,6 +23,7 @@ import {
   type LotRow,
   type SaleEvent,
   type SaleMapping,
+  type StockSplit,
   type VestEvent,
 } from "equity-core";
 
@@ -87,6 +88,8 @@ export interface LotsView {
   partial: PartialItem[];
   /** Expected ESPP purchases whose date has passed (and not after the leave date). */
   duePurchases: DuePurchase[];
+  /** Splits recorded in Wealthfolio for a tracked symbol that the addon has not applied. */
+  newSplits: StockSplit[];
 }
 
 export interface PartialItem {
@@ -122,7 +125,7 @@ export function lotsView(
   activities: readonly AccountActivity[] | null,
   priceOf: (symbol: string) => number | null,
   today: ISODate,
-  opts: { windows?: LinkWindows; leaveDate?: ISODate | null } = {},
+  opts: { windows?: LinkWindows; leaveDate?: ISODate | null; splits?: readonly StockSplit[] } = {},
 ): LotsView {
   const windows = opts.windows ?? { rsu: 3, espp: 10 };
   const lots = lotsFromData(data.awards, data.offerings);
@@ -231,6 +234,7 @@ export function lotsView(
     staleSales,
     partial,
     duePurchases,
+    newSplits: newSplits(lots, activities, opts.splits ?? []),
   };
 }
 
@@ -246,7 +250,8 @@ export type TodoItem =
   | { kind: "stale-sale"; key: string; date: ISODate; symbol: string; stale: StaleSale }
   | { kind: "purchase"; key: string; date: ISODate; symbol: string; due: DuePurchase }
   | { kind: "partial"; key: string; date: ISODate; symbol: string; partial: PartialItem }
-  | { kind: "reconcile"; key: string; symbol: string; addon: number; wealthfolio: number };
+  | { kind: "reconcile"; key: string; symbol: string; addon: number; wealthfolio: number }
+  | { kind: "split"; key: string; date: ISODate; symbol: string; split: StockSplit };
 
 /**
  * Everything needing the owner, as one list: account setup, vests to record, lots before the account's
@@ -266,11 +271,14 @@ export function todoItems(
     ...view.partial.map((p) => p.group.symbol),
     ...(view.mapping?.needsMapping ?? []).map((n) => n.activity.symbol),
     ...view.beforeHistory.filter((b) => !b.settled).map((b) => b.symbol),
+    ...view.newSplits.map((s) => s.symbol),
     ...view.staleLinks.map((s) => s.lot.symbol),
     ...(view.staleSales.length ? view.lots.map((l) => l.symbol) : []),
   ]);
   return [
     ...(accountProblem ? [{ kind: "setup" as const, key: "setup", text: accountProblem }] : []),
+    // A split comes first: until it is applied, share counts on both sides don't compare.
+    ...view.newSplits.map((split) => ({ kind: "split" as const, key: `split:${split.symbol}:${split.date}`, date: split.date, symbol: split.symbol, split })),
     ...byDate([
       ...awaiting.map(({ award, vest }) => ({ kind: "vesting" as const, key: `vesting:${vest.id}`, date: vest.vestDate, symbol: award.symbol, award, vest })),
       ...view.duePurchases.map((due) => ({ kind: "purchase" as const, key: `purchase:${due.purchase.id}`, date: due.purchase.purchaseDate, symbol: due.offering.symbol, due })),
@@ -408,3 +416,22 @@ export function activityRows(view: LotsView, data: { awards: readonly Award[]; o
   const order = (k: ActivityKind) => (k === "vest" || k === "purchase" ? 1 : 0);
   return rows.sort((a, b) => (a.date !== b.date ? (a.date < b.date ? 1 : -1) : order(a.kind) - order(b.kind) || (a.key < b.key ? -1 : 1)));
 }
+
+/** SPLIT activities of tracked symbols with a usable ratio, not yet among the applied splits. */
+function newSplits(lots: readonly Lot[], activities: readonly AccountActivity[] | null, applied: readonly StockSplit[]): StockSplit[] {
+  if (!activities) return [];
+  const symbols = new Set(lots.map((l) => l.symbol));
+  const seen = new Set(applied.map((s) => `${s.symbol}|${s.date}`));
+  const out: StockSplit[] = [];
+  for (const a of activities) {
+    if (a.type !== "SPLIT" || !symbols.has(a.symbol) || !(a.ratio && a.ratio > 0 && a.ratio !== 1)) continue;
+    const k = `${a.symbol}|${a.date}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ symbol: a.symbol, date: a.date, ratio: a.ratio });
+  }
+  return out.sort((a, b) => (a.date < b.date ? -1 : 1));
+}
+
+/** "2-for-1", or "1-for-4" for a reverse split. */
+export const splitLabel = (ratio: number): string => (ratio >= 1 ? `${+ratio.toFixed(6)}-for-1` : `1-for-${+(1 / ratio).toFixed(6)}`);

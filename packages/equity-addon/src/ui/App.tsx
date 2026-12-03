@@ -23,7 +23,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "@wealthfolio/ui";
-import { applyAllocation, attachActivity, coverSales, detachActivity, setCoverActivity, setNotTracked, yearOf, DEFAULT_SETTINGS, type Award, type EsppOffering, type Settings } from "equity-core";
+import { applyAllocation, applySplit, attachActivity, coverSales, detachActivity, setCoverActivity, setNotTracked, toActivityBasis, yearOf, DEFAULT_SETTINGS, type Award, type EsppOffering, type Settings, type StockSplit } from "equity-core";
 import { logDeliveries } from "../activities";
 import { collectSymbols, type Runtime } from "../runtime";
 import type { PriceMap } from "../prices";
@@ -117,6 +117,12 @@ export function App({ runtime }: { runtime: Runtime }) {
       for (let i = 0; i < next.awards.length; i++) if (JSON.stringify(next.awards[i]) !== JSON.stringify(awards0[i])) await runtime.repo.saveAward(next.awards[i]!);
       for (let i = 0; i < next.offerings.length; i++) if (JSON.stringify(next.offerings[i]) !== JSON.stringify(offerings0[i])) await runtime.repo.saveOffering(next.offerings[i]!);
     };
+    /** Rewrites awards, offerings and stored sales for a split (or its inverse). */
+    const rescale = async (split: StockSplit) => {
+      const out = applySplit({ awards: await runtime.repo.listAwards(), offerings: await runtime.repo.listOfferings(), sales: await runtime.repo.listSales() }, split);
+      await update(() => ({ awards: out.awards, offerings: out.offerings }));
+      if (out.sales.length) await runtime.repo.upsertSales(out.sales);
+    };
     /** Adds (or removes) activity ids on the vests/purchases behind each lot key. */
     const attach = (links: readonly { lotKeys: readonly string[]; activityId: string }[], op = attachActivity) =>
       update((r) => links.reduce((acc, l) => op(acc.awards, acc.offerings, l.lotKeys, l.activityId), r));
@@ -129,7 +135,9 @@ export function App({ runtime }: { runtime: Runtime }) {
         await afterWrite(false);
       },
       async logToWealthfolio(account, plan) {
-        const results = await logDeliveries(runtime.activities, account, plan, runtime.addonId);
+        // The plan is in today's shares; Wealthfolio gets each activity in the shares of its own date.
+        const splits = (await runtime.repo.getSettings()).splits ?? [];
+        const results = await logDeliveries(runtime.activities, account, plan.map((r) => toActivityBasis(r, splits)), runtime.addonId);
         // Deliveries link to their lots; a sell-to-cover SELL links to its vest's cover sale.
         await attach(results.filter((r, i) => r.activityId && !plan[i]!.coverOf).map((r) => ({ lotKeys: r.lotKeys, activityId: r.activityId! })));
         const covers = results.flatMap((r, i) => (r.activityId && plan[i]!.coverOf ? [{ vestId: plan[i]!.coverOf!, activityId: r.activityId }] : []));
@@ -139,12 +147,27 @@ export function App({ runtime }: { runtime: Runtime }) {
       },
       async sellInWealthfolio(account, row) {
         if (row.activityType !== "SELL" || row.lotKeys.length !== 1) throw new Error("A sale is written from one lot");
-        const [r] = await logDeliveries(runtime.activities, account, [row], runtime.addonId);
+        const splits = (await runtime.repo.getSettings()).splits ?? [];
+        const [r] = await logDeliveries(runtime.activities, account, [toActivityBasis(row, splits)], runtime.addonId);
         if (!r?.activityId) throw new Error(`The sale was not written to ${account.name}: ${r?.error ?? "no activity returned"}`);
         const sale = { id: r.activityId, type: "SELL", symbol: row.symbol, date: row.date, quantity: row.quantity, unitPrice: row.unitPrice, comment: row.comment };
         await runtime.repo.upsertSales(applyAllocation(sale, [{ lotKey: row.lotKeys[0]!, shares: row.quantity }]));
         await afterWrite(false);
         return r.activityId;
+      },
+      async applySplit(split) {
+        const settings = await runtime.repo.getSettings();
+        const applied = settings.splits ?? [];
+        if (applied.some((s) => s.symbol === split.symbol && s.date === split.date)) throw new Error(`A ${split.symbol} split on ${split.date} is already applied`);
+        await rescale(split);
+        await runtime.repo.saveSettings({ ...settings, splits: [...applied, split].sort((a, b) => (a.date < b.date ? -1 : 1)) });
+        await afterWrite(false);
+      },
+      async undoSplit(split) {
+        const settings = await runtime.repo.getSettings();
+        await rescale({ ...split, ratio: 1 / split.ratio });
+        await runtime.repo.saveSettings({ ...settings, splits: (settings.splits ?? []).filter((s) => !(s.symbol === split.symbol && s.date === split.date)) });
+        await afterWrite(false);
       },
       async setNotTracked(keys, on) {
         await update((r) => setNotTracked(r.awards, r.offerings, keys, on));
@@ -271,6 +294,10 @@ export function App({ runtime }: { runtime: Runtime }) {
               Open {sync.account.account.name}
             </DropdownMenuItem>
           ) : null}
+          <DropdownMenuItem onClick={() => sync.openSplit(null)}>
+            <Icons.Split className="size-4" />
+            Record a stock split...
+          </DropdownMenuItem>
           <DropdownMenuItem onClick={() => setSettingsOpen(true)}>
             <Icons.Settings className="size-4" />
             Settings

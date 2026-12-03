@@ -21,7 +21,7 @@ import {
   TableRow,
 } from "@wealthfolio/ui";
 import { fmtDate, fmtPrice, fmtShares } from "../format";
-import { loggable, type TodoItem } from "../lotsView";
+import { loggable, splitLabel, type TodoItem } from "../lotsView";
 import { awardLabel } from "../viewModel";
 import { ActionsMenu, type MenuAction } from "./menus";
 import { CardHeading } from "./parts";
@@ -39,6 +39,7 @@ const KIND: Record<TodoItem["kind"], string> = {
   purchase: "ESPP purchase",
   partial: "Partly linked",
   reconcile: "Shares differ",
+  split: "Stock split",
 };
 
 /** Amber banner while anything needs the owner; never dismissed, gone once the list is empty. */
@@ -283,6 +284,13 @@ function describe(t: TodoItem, sync: Sync, canLog: boolean): Described {
         menu: [],
       };
     }
+    case "split":
+      return {
+        what: `${splitLabel(t.split.ratio)} split in Wealthfolio: restate this addon's records`,
+        detail: "Until it is applied, share counts here and in Wealthfolio don't compare.",
+        primary: { label: "Apply split", onClick: () => sync.openSplit(t.split) },
+        menu: [],
+      };
     case "reconcile":
       return {
         what: `This addon counts ${fmtShares(t.addon)} ${t.symbol} in the equity account; Wealthfolio holds ${fmtShares(t.wealthfolio)}`,

@@ -4,6 +4,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-03
+
 ### Added
 - Sell from a vest or ESPP purchase: its ⋮ menu has Sell, for all or part of the shares held. You enter date, shares, price and fee, review, and confirm; the addon adds the SELL to the equity account with the lot note in its comment and maps it to that lot. Offered only for shares in the equity account (linked or in the opening position). It records the sale; it does not place an order.
 - Sell to cover: in Settings, say whether your employer withholds shares or sells shares to cover the tax. Recording a vest follows it; each vest keeps the method it was recorded with (editing a vest recorded the other way converts it, with a warning). The vest counts every share, and the shares sold to cover are a sale at the FMV (or the price you enter). Log adds the delivery and that sale; a matching sale already in Wealthfolio (same shares, within the match window) is linked automatically. A recorded vest can be edited from its menu.

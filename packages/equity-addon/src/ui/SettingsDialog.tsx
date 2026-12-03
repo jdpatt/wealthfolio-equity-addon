@@ -29,6 +29,7 @@ function SettingsBody({ settings: s, actions, runtime, onClose }: { settings: Se
   const [leave, setLeave] = useState(s.leaveDate ?? "");
   const [election, setElection] = useState(String(s.withholdElectionPct));
   const [rounding, setRounding] = useState<RoundingRule>(s.roundingRule);
+  const [taxMethod, setTaxMethod] = useState<Settings["rsuTaxMethod"]>(s.rsuTaxMethod ?? "withhold");
   const [manual, setManual] = useState<ManualRow[]>(Object.entries(s.manualPrices).map(([symbol, price]) => ({ symbol, price: String(price) })));
   const [lookback, setLookback] = useState(s.esppLookback);
   const [refund, setRefund] = useState(s.esppRefundOnLeave);
@@ -73,6 +74,7 @@ function SettingsBody({ settings: s, actions, runtime, onClose }: { settings: Se
       leaveDate: leave || null,
       withholdElectionPct: el!,
       roundingRule: rounding,
+      rsuTaxMethod: taxMethod,
       manualPrices,
       defaultAccountId: accountId === NO_ACCOUNT ? null : accountId,
       esppLookback: lookback,
@@ -143,6 +145,16 @@ function SettingsBody({ settings: s, actions, runtime, onClose }: { settings: Se
                   { value: "ceil", label: "Round up" },
                 ]}
                 onChange={setRounding}
+              />
+              <SelectField
+                label="How your employer pays the tax"
+                value={taxMethod}
+                options={[
+                  { value: "withhold", label: "Withholds shares" },
+                  { value: "sell-to-cover", label: "Sells shares to cover" },
+                ]}
+                onChange={setTaxMethod}
+                hint="Used when you record a vest. Sell to cover: all shares are delivered and some are sold for the tax."
               />
             </div>
           </section>

@@ -7,7 +7,7 @@ import { AnimatedToggleGroup, Badge, Card, CardContent, Table, TableBody, TableC
 import { fmtCurrency, fmtDate, fmtPrice, fmtShares } from "../format";
 import { activityRows, type ActivityKind, type ActivityRow } from "../lotsView";
 import { CardHeading, SelectField } from "./parts";
-import { describeActivity, gainClass } from "./sync";
+import { describeActivity, gainClass, WashSaleNote } from "./sync";
 import type { TabProps } from "./types";
 
 type Filter = "all" | "in" | "sold" | "moved";
@@ -85,6 +85,7 @@ export function ActivityTab({ data, sync }: TabProps) {
                   <TableCell className="text-sm">
                     {r.source}
                     {r.note ? <div className="text-muted-foreground text-xs">{r.note}</div> : null}
+                    {r.washSale ? <WashSaleNote flag={r.washSale} /> : null}
                   </TableCell>
                   <TableCell className="text-end tabular-nums">
                     {r.kind === "split" ? "" : `${r.kind === "vest" || r.kind === "purchase" ? "" : "-"}${fmtShares(r.shares)}`}

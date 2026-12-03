@@ -11,6 +11,7 @@ import {
   lotSummary,
   lotsFromData,
   mapSales,
+  washSales,
   pendingGroups,
   type AccountActivity,
   type Award,
@@ -26,6 +27,7 @@ import {
   type SaleEvent,
   type SaleMapping,
   type StockSplit,
+  type WashSaleFlag,
   type VestEvent,
 } from "equity-core";
 
@@ -90,6 +92,8 @@ export interface LotsView {
   partial: PartialItem[];
   /** Expected ESPP purchases whose date has passed (and not after the leave date). */
   duePurchases: DuePurchase[];
+  /** Possible wash sales by sale id (a flag only; see `washSales`). */
+  washSales: Map<string, WashSaleFlag>;
   /** Splits recorded in Wealthfolio for a tracked symbol that the addon has not applied (with `activityId`). */
   newSplits: StockSplit[];
   /** Splits that came from Wealthfolio whose SPLIT activity was deleted or changed there. Empty until read. */
@@ -238,6 +242,7 @@ export function lotsView(
     staleSales,
     partial,
     duePurchases,
+    washSales: washSales(lots, data.sales, data, opts.leaveDate),
     ...splitChanges(lots, activities, opts.splits ?? []),
   };
 }
@@ -389,6 +394,8 @@ export interface ActivityRow {
   gain: number | null;
   wealthfolio: WealthfolioRef;
   note?: string;
+  /** Sales only: a possible wash sale. */
+  washSale?: WashSaleFlag;
 }
 
 /**
@@ -447,6 +454,7 @@ export function activityRows(
         gain: kind === "sale" || kind === "cover" ? Math.round((s.sellPrice - l.cost) * s.shares * 100) / 100 : null,
         wealthfolio: s.activityId ? ref([s.activityId]) : s.beforeTracking ? { state: "before-history" } : s.cover ? (activities ? { state: "none" } : { state: "unknown" }) : { state: "by-hand" },
         ...(s.note ? { note: s.note } : {}),
+        ...(view.washSales.has(s.id) ? { washSale: view.washSales.get(s.id)! } : {}),
       });
     }
   }

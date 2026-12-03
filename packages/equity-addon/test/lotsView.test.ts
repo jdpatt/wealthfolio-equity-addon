@@ -182,6 +182,15 @@ describe("activityRows", () => {
   });
 });
 
+describe("wash sales in the view", () => {
+  it("flags a loss sale within 30 days of another vest, and Activity carries the flag", () => {
+    const sales: SaleEvent[] = [{ id: "s-w", sourceType: "rsu", sourceId: "a1", sellDate: "2025-07-01", shares: 10, sellPrice: 40, activityId: "sell-w" }];
+    const v = lotsView({ awards: AWARDS, offerings: [], sales }, null, () => 100, "2026-01-01");
+    expect(v.washSales.get("s-w")).toMatchObject({ acquired: "2025-06-15", by: "vest", expected: false });
+    expect(activityRows(v, { awards: AWARDS, offerings: [] }, null).find((r) => r.key === "out:s-w")!.washSale?.acquired).toBe("2025-06-15");
+  });
+});
+
 describe("sell to cover in the view", () => {
   it("held is net of the cover sale and Activity lists it", () => {
     const awards: Award[] = [{ ...AWARDS[0]!, vests: [vest("a1", "2025-03-15", "confirmed", { sellToCover: { activityId: "cs" }, activityIds: ["w-1"] })] }];

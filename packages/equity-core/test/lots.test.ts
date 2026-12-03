@@ -30,7 +30,9 @@ import {
   setNotTracked,
   skipVest,
   withLotNote,
+  washSales,
   type AccountActivity,
+  type SaleEvent,
   type Award,
   type EsppOffering,
   type Lot,
@@ -505,5 +507,38 @@ describe("sell to cover", () => {
     expect(coverSales(linked)[0]!.activityId).toBe("cs");
     expect(mapSales(lotsFromData(linked, []), coverSales(linked), [act("cs", "SELL", "2026-03-16", 30, 49)]).needsMapping).toEqual([]);
     expect(setCoverActivity(linked, [{ vestId: "c1", activityId: null }])[0]!.vests[0]!.sellToCover).toEqual({});
+  });
+});
+
+describe("washSales", () => {
+  const sale = (id: string, vestId: string, sellDate: string, sellPrice: number, extra: Partial<SaleEvent> = {}): SaleEvent => ({
+    id,
+    sourceType: "rsu",
+    sourceId: vestId,
+    sellDate,
+    shares: 10,
+    sellPrice,
+    ...extra,
+  });
+  const flags = (sales: SaleEvent[], leave?: string) => washSales(LOTS, sales, { awards: AWARDS, offerings: OFFERINGS }, leave);
+
+  it("flags a loss with another vest of the symbol within 30 days", () => {
+    expect(flags([sale("s1", "a2", "2025-07-01", 45)]).get("s1")).toEqual({ saleId: "s1", acquired: "2025-06-15", by: "vest", expected: false });
+  });
+  it("does not flag a gain, a move, or the sold lot's own vest", () => {
+    const a1Only: Award[] = [{ ...AWARDS[0]!, vests: [AWARDS[0]!.vests[0]!] }];
+    expect(flags([sale("s1", "a2", "2025-07-01", 55), sale("s2", "a2", "2025-07-01", 45, { kind: "moved" })]).size).toBe(0);
+    expect(washSales(lotsFromData(a1Only, []), [sale("s3", "a1", "2025-03-20", 30)], { awards: a1Only, offerings: [] }).size).toBe(0);
+  });
+  it("ignores skipped vests and anything more than 30 days away", () => {
+    // b2 (skipped) vested 2025-09-15; a2 and b1 are 97 days earlier.
+    expect(flags([sale("s1", "a1", "2025-09-20", 35)]).size).toBe(0);
+  });
+  it("counts an expected vest after the sale, unless it falls after the leave date", () => {
+    expect(flags([sale("s1", "a2", "2026-09-01", 45)]).get("s1")).toMatchObject({ acquired: "2026-09-15", expected: true });
+    expect(flags([sale("s1", "a2", "2026-09-01", 45)], "2026-08-31").size).toBe(0);
+  });
+  it("counts an ESPP purchase", () => {
+    expect(flags([sale("s1", "a2", "2026-12-20", 45)]).get("s1")).toMatchObject({ acquired: "2026-12-31", by: "purchase", expected: true });
   });
 });

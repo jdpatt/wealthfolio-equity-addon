@@ -35,6 +35,8 @@ When something needs you, the Overview shows an amber banner. Review opens one l
 
 A stock split you add to the equity account in Wealthfolio is handled automatically: the addon checks Wealthfolio's holding to see whether your records here are still pre-split (it restates them) or already post-split (it only notes the split), and asks when that isn't clear. Undo is in Settings; a split Wealthfolio doesn't have can be recorded from the ⋮ menu.
 
+A sale below the lot's cost within 30 days of another vest or ESPP purchase of the same symbol (received or still expected) is marked "Possible wash sale". It is only a flag; the loss and cost basis are not adjusted.
+
 Settings: leave date, withholding election and rounding, whether your employer withholds shares or sells to cover, manual prices, the ticker(s) Wealthfolio uses for each symbol (current first, for a renamed stock), ESPP defaults, equity account (where your shares arrive; an active account in transactions mode) and how many days around a vest or purchase to look for its deposit. Applied stock splits, with Undo. Data: export, import with preview, repair index.
 
 ## Privacy and permissions

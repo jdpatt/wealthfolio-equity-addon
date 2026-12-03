@@ -2,6 +2,11 @@
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.2] - 2026-12-02
+
+### Fixed
+- Awards table: the Vested and Unvested columns counted vest events, not shares. They are now "Vested shares" and "Unvested shares": gross shares whose vest date has come (recorded, skipped or awaiting input) and forecast shares, matching the broker's award totals.
+
 ## [0.2.1] - 2026-12-02
 
 ### Added

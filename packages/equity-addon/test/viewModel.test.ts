@@ -3,6 +3,7 @@ import { DEFAULT_SETTINGS, EquityRepository, ValueTooLargeError, confirmVest, ty
 import {
   addMonths,
   awardLabel,
+  awardShareSplit,
   awardToForm,
   cumulativeSeries,
   equityPosition,
@@ -218,6 +219,15 @@ const offeringX: EsppOffering = {
     { id: "p3", purchaseDate: "2025-04-30", purchaseFmv: 30, price: 25.5, shares: 5, totalPaid: 127.5, qualifyingDate: "2026-11-02", status: "confirmed" },
   ],
 };
+
+describe("awardShareSplit", () => {
+  it("counts shares, not vest events: vested = date has come (confirmed, awaiting, skipped), unvested = forecast", () => {
+    expect(awardShareSplit(awardA)).toEqual({ vested: 200, unvested: 350 });
+    expect(awardShareSplit(awardB)).toEqual({ vested: 0, unvested: 80 });
+    const skipped = { vests: [{ ...mkVest("s", "2026-01-01", 40, "skipped"), actualShares: 38 }, mkVest("f", "2027-01-01", 60)] };
+    expect(awardShareSplit(skipped)).toEqual({ vested: 38, unvested: 60 });
+  });
+});
 
 describe("awardLabel", () => {
   it("shows the award number and falls back to the internal id", () => {

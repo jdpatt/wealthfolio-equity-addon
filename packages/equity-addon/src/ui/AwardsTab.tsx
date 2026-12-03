@@ -15,7 +15,7 @@ import {
 } from "@wealthfolio/ui";
 import type { Award } from "equity-core";
 import { fmtCurrency, fmtCurrency0, fmtDate, fmtMonth, fmtShares } from "../format";
-import { awardLabel, CHART_RANGES, cumulativeSeries, groupByMonth, unvestedRows, type ChartRange, type UnvestedRow } from "../viewModel";
+import { awardLabel, awardShareSplit, CHART_RANGES, cumulativeSeries, groupByMonth, unvestedRows, type ChartRange, type UnvestedRow } from "../viewModel";
 import { CardHeading, Notice } from "./parts";
 import { ActionsMenu } from "./menus";
 import type { Openers, TabProps } from "./types";
@@ -130,15 +130,17 @@ function AwardList({ awards, open }: { awards: readonly Award[]; open: Openers }
               <TableHead>Symbol</TableHead>
               <TableHead>Award date</TableHead>
               <TableHead className="text-end">Total shares</TableHead>
-              <TableHead className="text-end">Unvested</TableHead>
-              <TableHead className="text-end">Vested</TableHead>
+              <TableHead className="text-end">Vested shares</TableHead>
+              <TableHead className="text-end">Unvested shares</TableHead>
               <TableHead className="w-10">
                 <span className="sr-only">Actions</span>
               </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {awards.map((a) => (
+            {awards.map((a) => {
+              const split = awardShareSplit(a);
+              return (
               <TableRow key={a.id}>
                 <TableCell>
                   {awardLabel(a)}
@@ -147,13 +149,14 @@ function AwardList({ awards, open }: { awards: readonly Award[]; open: Openers }
                 <TableCell>{a.symbol}</TableCell>
                 <TableCell>{fmtDate(a.grantDate)}</TableCell>
                 <TableCell className="text-end tabular-nums">{fmtShares(a.totalShares)}</TableCell>
-                <TableCell className="text-end tabular-nums">{a.vests.filter((v) => v.status === "forecast").length}</TableCell>
-                <TableCell className="text-end tabular-nums">{a.vests.filter((v) => v.status === "confirmed").length}</TableCell>
+                <TableCell className="text-end tabular-nums">{fmtShares(split.vested)}</TableCell>
+                <TableCell className="text-end tabular-nums">{fmtShares(split.unvested)}</TableCell>
                 <TableCell>
                   <AwardMenu award={a} open={open} />
                 </TableCell>
               </TableRow>
-            ))}
+              );
+            })}
           </TableBody>
         </Table>
       </CardContent>

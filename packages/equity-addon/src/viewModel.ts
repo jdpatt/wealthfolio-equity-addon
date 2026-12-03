@@ -218,6 +218,21 @@ export const toastMessage = (n: number): string => (n === 1 ? "1 equity vest nee
 /** Human-facing award id: the optional award number, else the internal id. */
 export const awardLabel = (a: Pick<Award, "id" | "awardNumber">): string => a.awardNumber?.trim() || a.id;
 
+/**
+ * Gross shares by vest date, as a broker counts them: vested = every vest whose date has come (confirmed,
+ * skipped or awaiting input, using the actual share count when recorded); unvested = forecast vests.
+ * Ignores the leave date, so the two add up to the award's schedule.
+ */
+export function awardShareSplit(a: Pick<Award, "vests">): { vested: number; unvested: number } {
+  let vested = 0;
+  let unvested = 0;
+  for (const v of a.vests) {
+    if (v.status === "forecast") unvested += v.shares;
+    else vested += v.actualShares ?? v.shares;
+  }
+  return { vested: roundTo(vested, 4), unvested: roundTo(unvested, 4) };
+}
+
 export interface UnvestedRow {
   key: string;
   award: Award;

@@ -1,7 +1,7 @@
 {
   "id": "equity-comp",
   "name": "Equity Compensation",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Track RSU awards and ESPP purchases: vesting schedule, next vest and ESPP qualifying dates. Read-only: it never changes your Wealthfolio data.",
   "author": "David Patterson",
   "main": "dist/addon.js",

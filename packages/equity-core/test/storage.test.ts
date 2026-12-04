@@ -290,7 +290,7 @@ describe("export / import", () => {
   });
 });
 
-import { symbolByTicker, wealthfolioTickers } from "../src/model";
+import { symbolByTicker, wealthfolioTickers } from "../src/model.js";
 
 describe("ticker alias", () => {
   it("uses the symbol itself when no tickers are set", () => {

@@ -15,7 +15,7 @@ A Wealthfolio addon that tracks RSU awards and ESPP purchases, and forecasts wha
 - Manual prices for symbols you do not hold, and a leave date that drops later events.
 - JSON export and import with a preview.
 
-These are estimates for your own overview. They are not tax or financial advice.
+**These are estimates for your own overview. They are not tax or financial advice and I make no claims on correctness.**
 
 ## Install
 

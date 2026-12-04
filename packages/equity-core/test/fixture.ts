@@ -24,7 +24,7 @@ export const QUOTES: Quote[] = [
   { date: "2026-01-02", close: 38 },
 ];
 
-export const SETTINGS: Settings = { ...DEFAULT_SETTINGS, withholdElectionPct: 22, leaveDate: "2026-09-30" };
+export const SETTINGS: Settings = { ...DEFAULT_SETTINGS, withholding: { federalPct: 22, statePct: 0, otherPct: 0 }, leaveDate: "2026-09-30" };
 
 const v = (id: string, vestDate: string, shares: number, fmv: number) =>
   forecastVestEvent({ id, vestDate, shares }, fmv, 22, "nearest");

@@ -4,6 +4,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-03
+
+### Added
+- Future vesting chart: a 4Y range (today to four years out), which covers a typical four-year RSU grant.
+- Withholding split: RSU withholding is now three percents of the vest value, federal, state and other (Social Security, Medicare and the like), instead of one election; the election is their sum. Set them in Settings; an award can override any of them. Recording a vest keeps the split with it (prefilled, editable to match your vest statement), and the tax by bucket is available for the tax addon.
+
+### Changed
+- Data schema 2. Your existing election moves to federal, with state and other at 0, so withheld shares don't change until you split it in Settings. An award override moves the same way. Exports from 0.6.0 can't be imported into 0.5.
+
 ## [0.5.0] - 2026-12-03
 
 ### Added

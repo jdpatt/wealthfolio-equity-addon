@@ -11,7 +11,7 @@ A Wealthfolio addon that tracks RSU awards and ESPP purchases, and forecasts wha
 - Awards: vesting schedules per award, a month-grouped table, and a stepped chart of unvested shares or value.
 - ESPP: offerings and purchases with subscription price, purchase FMV, purchase price, amount paid and qualifying status.
 - Needs-input prompts for vests whose date has passed: record actuals, snooze 7 days, or skip. The sidebar shows "Equity (N)".
-- Withholding election (global, with a per-award override) and share rounding.
+- Withholding split into federal, state and other (Social Security, Medicare...) percents: global, with a per-award override of any of them, and kept with each recorded vest. The election is their sum. Share rounding.
 - Manual prices for symbols you do not hold, and a leave date that drops later events.
 - JSON export and import with a preview.
 
@@ -37,7 +37,7 @@ A stock split you add to the equity account in Wealthfolio is handled automatica
 
 A sale below the lot's cost within 30 days of another vest or ESPP purchase of the same symbol (received or still expected) is marked "Possible wash sale" (a vest or purchase whose shares all went in the same sale doesn't count). It is only a flag; the loss and cost basis are not adjusted.
 
-Settings: leave date, withholding election and rounding, whether your employer withholds shares or sells to cover, manual prices, the ticker(s) Wealthfolio uses for each symbol (current first, for a renamed stock), ESPP defaults, equity account (where your shares arrive; an active account in transactions mode) and how many days around a vest or purchase to look for its deposit. Applied stock splits, with Undo. Data: export, import with preview, repair index.
+Settings: leave date, withholding split (federal, state, other) and rounding, whether your employer withholds shares or sells to cover, manual prices, the ticker(s) Wealthfolio uses for each symbol (current first, for a renamed stock), ESPP defaults, equity account (where your shares arrive; an active account in transactions mode) and how many days around a vest or purchase to look for its deposit. Applied stock splits, with Undo. Data: export, import with preview, repair index.
 
 ## Privacy and permissions
 
@@ -60,7 +60,7 @@ Writes happen only when you click and confirm: Log adds a transfer in of shares 
 
 - The current price is the newest quote of a held symbol, else your manual price.
 - Unvested and future shares are valued at today's price, as a broker's equity page does. There is no price forecast.
-- Withheld shares are rounded from your election percent; net shares are the rest.
+- Withheld shares are rounded from your election percent (federal + state + other); net shares are the rest.
 - ESPP purchase price is the discounted lower of subscription price and purchase FMV (with lookback).
 
 Full rules: [docs/MODEL.md](docs/MODEL.md).

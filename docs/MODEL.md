@@ -28,7 +28,10 @@ Derived from `packages/equity-core/src` and `packages/equity-addon/src/viewModel
 
 ## Withholding
 
-- Election is a percent of gross shares. Global setting, with an optional per-award override.
+- Withholding is split into three buckets, each a percent of the vest value: federal (income tax), state (income tax) and other (Social Security, Medicare and the like). `Settings.withholding` holds the global split; an award may override any bucket (`Award.withholding`, a blank bucket uses the global one). Each bucket and the total are 0 to 100.
+- Election = federal + state + other, a percent of gross shares.
+- Recording a vest stores the split with it (`VestEvent.withholding`), prefilled from the award's split in effect and editable to match the vest statement. A vest recorded before 0.6.0 has none and uses the award's split in effect.
+- Tax by bucket for a vest (`withholdingAmounts`, `TaxEvent.withheldSplit`) = vest value x each bucket's percent, to the cent. `TaxEvent.withheld` stays the value of the shares withheld, so the two can differ by the rounding of withheld shares.
 - Election is clamped to 0 to 100. Withheld shares = shares x election, rounded to a whole number by the rounding rule, then clamped to 0 to shares.
 - Rounding rules: `nearest` (half up), `floor`, `ceil`.
 - Net shares = shares - withheld shares. Values use the vest FMV.
@@ -66,7 +69,7 @@ Derived from `packages/equity-core/src` and `packages/equity-addon/src/viewModel
 
 - Next vest: the earliest forecast vest dated today or later, summed across awards vesting that day.
 - Coming up (up to 6, soonest first): later forecast RSU vests (the next-vest day is left out), forecast ESPP purchases dated today or later, and qualifying dates of purchases already made, if today or later.
-- The future-vesting chart is a stepped cumulative series: zero today, a step on each vest date in range (3M, 6M, 1Y, 2Y, 3Y, All), ending on the range end. Unpriced vests add shares but no value.
+- The future-vesting chart is a stepped cumulative series: zero today, a step on each vest date in range (3M, 6M, 1Y, 2Y, 3Y, 4Y, All), ending on the range end. Unpriced vests add shares but no value.
 
 ## ESPP
 
@@ -115,4 +118,5 @@ Derived from `packages/equity-core/src` and `packages/equity-addon/src/viewModel
 - Write order: records, then index. Delete order: index, then record. A crash leaves an unindexed record at worst.
 - Repair index: keeps listed ids whose record exists, drops dangling ones, re-adopts named candidates, and re-counts sale chunks.
 - Export is one JSON bundle: format `equity-core-export`, schema version, index, settings, awards, offerings, sales.
+- Schema 2 (0.6.0) split the withholding election. Schema 1 data is migrated on read and on import: the settings election becomes the federal bucket (state and other 0), and an award override becomes a full override with the whole election as federal, so totals and withheld shares are unchanged. A 0.5 build refuses schema 2 data.
 - Import checks format and schema version (a newer schema is refused) and the size cap before writing. Replace removes records not in the bundle. Merge keeps them. Settings are normalised: defaults filled in, unknown keys dropped.

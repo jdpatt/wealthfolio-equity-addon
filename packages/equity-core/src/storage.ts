@@ -14,7 +14,7 @@
  * Single-writer assumption: index updates are read-modify-write with no locking.
  */
 import { yearOf, type ISODate } from "./dates.js";
-import type { Award, EsppOffering, SaleEvent, Settings } from "./model.js";
+import type { Award, EsppOffering, SaleEvent, Settings, WithholdingSplit } from "./model.js";
 import { DEFAULT_SETTINGS } from "./model.js";
 
 export interface KeyValueStore {
@@ -24,7 +24,8 @@ export interface KeyValueStore {
 }
 
 export const DEFAULT_MAX_VALUE_BYTES = 250_000;
-export const CURRENT_SCHEMA_VERSION = 1;
+/** 2 (0.6.0): withholding split into federal, state and other; schema 1 data is migrated on read. */
+export const CURRENT_SCHEMA_VERSION = 2;
 export const EXPORT_FORMAT = "equity-core-export";
 const KEY_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 const ID_RE = /^[A-Za-z0-9_.-]{1,64}$/; // no ':' so ids cannot collide with key structure
@@ -224,7 +225,8 @@ export class EquityRepository {
 
   // ---------------------------------------------------------- awards
   async getAward(id: string): Promise<Award | null> {
-    return this.getJson<Award>(Keys.award(id));
+    const a = await this.getJson<Award>(Keys.award(id));
+    return a && normalizeAward(a);
   }
   async listAwards(): Promise<Award[]> {
     return this.loadMany((await this.getIndex()).awardIds, (id) => this.getAward(id));
@@ -503,7 +505,7 @@ export class EquityRepository {
     });
 
     const old = await this.getIndexLenient();
-    for (const a of awards) await this.putJson(Keys.award(a.id), a);
+    for (const a of awards) await this.putJson(Keys.award(a.id), normalizeAward(a));
     for (const o of offerings) await this.putJson(Keys.espp(o.id), o);
     for (const p of chunkPlans) {
       for (let n = 0; n < p.chunks.length; n++) await this.putJson(Keys.sales(p.year, n), { year: p.year, sales: p.chunks[n] });
@@ -548,6 +550,23 @@ export class EquityRepository {
  * which moved to the tax addon) disappear from stored data and old exports on the next read or import.
  */
 export function normalizeSettings(raw: unknown): Settings {
-  const known = raw && typeof raw === "object" ? Object.entries(raw).filter(([k]) => Object.hasOwn(DEFAULT_SETTINGS, k)) : [];
-  return { ...DEFAULT_SETTINGS, ...Object.fromEntries(known) } as Settings;
+  const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const known = Object.entries(o).filter(([k]) => Object.hasOwn(DEFAULT_SETTINGS, k));
+  const out = { ...DEFAULT_SETTINGS, ...Object.fromEntries(known) } as Settings;
+  // Schema 1 had one election; it moves to federal, to be split by the owner.
+  if (o["withholding"] === undefined && typeof o["withholdElectionPct"] === "number") out.withholding = legacySplit(o["withholdElectionPct"]);
+  return out;
+}
+
+const legacySplit = (pct: number): WithholdingSplit => ({ federalPct: pct, statePct: 0, otherPct: 0 });
+
+/**
+ * Migrates a schema 1 award: its single election override becomes a full override with the whole election
+ * as federal, so the total (and the withheld shares) stay the same.
+ */
+export function normalizeAward(award: Award): Award {
+  const legacy = (award as Award & { withholdElectionPct?: unknown }).withholdElectionPct;
+  if (legacy === undefined) return award;
+  const { withholdElectionPct: _drop, ...rest } = award as Award & { withholdElectionPct?: unknown };
+  return typeof legacy === "number" && rest.withholding === undefined ? { ...rest, withholding: legacySplit(legacy) } : rest;
 }

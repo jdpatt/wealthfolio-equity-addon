@@ -7,6 +7,7 @@ import {
   type TaxEvent,
   type TaxRates,
   type VestEvent,
+  type WithholdingSplit,
 } from "./model.js";
 
 export interface RsuForecast {
@@ -168,9 +169,21 @@ export function rsuRealizedForSales(
   return { perSale, total: roundMoney(perSale.reduce((a, p) => a + p.gain, 0)), missing };
 }
 
+/** Tax withheld by bucket on `value` of vest income: value x each bucket's percent, to the cent. */
+export function withholdingAmounts(value: number, split: WithholdingSplit): NonNullable<TaxEvent["withheldSplit"]> {
+  return {
+    federal: roundMoney((value * split.federalPct) / 100),
+    state: roundMoney((value * split.statePct) / 100),
+    other: roundMoney((value * split.otherPct) / 100),
+  };
+}
+
 // ------------------------------------------------------------- tax interface events
-/** RSU vest as ordinary income; `withheld` is the value of shares withheld. */
-export function rsuVestTaxEvent(v: VestEvent): TaxEvent {
+/**
+ * RSU vest as ordinary income; `withheld` is the value of shares withheld, `withheldSplit` the tax by bucket
+ * from the vest's recorded split, else `split` (the award's split in effect).
+ */
+export function rsuVestTaxEvent(v: VestEvent, split: WithholdingSplit): TaxEvent {
   return {
     type: "rsu-vest",
     date: v.vestDate,
@@ -178,6 +191,7 @@ export function rsuVestTaxEvent(v: VestEvent): TaxEvent {
     capitalGain: 0,
     holdingPeriod: "none",
     withheld: roundMoney(vestSharesWithheld(v) * vestFmv(v)),
+    withheldSplit: withholdingAmounts(vestValue(v), v.withholding ?? split),
   };
 }
 

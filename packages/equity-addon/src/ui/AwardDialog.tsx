@@ -3,6 +3,7 @@ import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogH
 import type { Award } from "equity-core";
 import { fmtShares } from "../format";
 import {
+  WITHHOLDING_BUCKETS,
   awardToForm,
   describeError,
   emptyAwardForm,
@@ -90,15 +91,24 @@ function AwardFormBody({ award, pricing, onClose, onSave }: { award: Award | nul
         <Field label="Symbol" value={form.symbol} onChange={(v) => patch({ symbol: v })} placeholder="ACME" />
         <Field label="Award date" type="date" value={form.grantDate} onChange={(v) => patch({ grantDate: v })} />
         <Field label="Total shares" type="number" value={form.totalShares} onChange={(v) => patch({ totalShares: v })} />
-        <Field
-          label="Withholding election override (%)"
-          type="number"
-          value={form.election}
-          onChange={(v) => patch({ election: v })}
-          hint={`Blank uses the global ${pricing.settings.withholdElectionPct}%`}
-        />
         <Field label="Notes" value={form.notes} onChange={(v) => patch({ notes: v })} />
       </div>
+
+      <fieldset className="space-y-2">
+        <legend className="text-sm font-semibold">Withholding override (%)</legend>
+        <div className="grid gap-3 sm:grid-cols-3">
+          {WITHHOLDING_BUCKETS.map((b) => (
+            <Field
+              key={b.key}
+              label={b.name}
+              type="number"
+              value={form.withholding[b.key]}
+              onChange={(v) => patch({ withholding: { ...form.withholding, [b.key]: v } })}
+              hint={`Blank uses the global ${pricing.settings.withholding[b.key]}%`}
+            />
+          ))}
+        </div>
+      </fieldset>
 
       <section aria-labelledby="schedule-helper" className="space-y-3 rounded-lg border p-3">
         <div>

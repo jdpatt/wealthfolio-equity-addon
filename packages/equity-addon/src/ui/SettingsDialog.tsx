@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Tabs, TabsContent, TabsList, TabsTrigger } from "@wealthfolio/ui";
-import { isIsoDate, type RoundingRule, type Settings, type StockSplit } from "equity-core";
-import { describeError, parseNumber } from "../viewModel";
+import { isIsoDate, withholdingTotalPct, type RoundingRule, type Settings, type StockSplit } from "equity-core";
+import { WITHHOLDING_BUCKETS, describeError, parseNumber, parseWithholding, withholdingText, type WithholdingText } from "../viewModel";
 import { normSymbol } from "../prices";
 import { writableAccounts } from "../activities";
 import { fmtDate } from "../format";
@@ -18,6 +18,12 @@ interface ManualRow {
 
 const NO_ACCOUNT = "__none";
 
+/** The total of the bucket fields as typed, or a dash while one isn't a number. */
+export function electionText(t: WithholdingText): string {
+  const n = WITHHOLDING_BUCKETS.map((b) => parseNumber(t[b.key]));
+  return n.some((x) => x == null) ? "-" : `${withholdingTotalPct({ federalPct: n[0]!, statePct: n[1]!, otherPct: n[2]! })}%`;
+}
+
 export function SettingsDialog(p: { open: boolean; onClose: () => void; settings: Settings; actions: Actions; runtime: Runtime; symbols: readonly string[]; onApplySplit: (split: StockSplit) => void }) {
   return (
     <Dialog open={p.open} onOpenChange={(o) => !o && p.onClose()}>
@@ -29,7 +35,7 @@ export function SettingsDialog(p: { open: boolean; onClose: () => void; settings
 function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit, symbols }: { settings: Settings; actions: Actions; runtime: Runtime; onClose: () => void; symbols: readonly string[]; onApplySplit: (split: StockSplit) => void }) {
   const [tab, setTab] = useState("general");
   const [leave, setLeave] = useState(s.leaveDate ?? "");
-  const [election, setElection] = useState(String(s.withholdElectionPct));
+  const [withholding, setWithholding] = useState<WithholdingText>(() => withholdingText(s.withholding));
   const [rounding, setRounding] = useState<RoundingRule>(s.roundingRule);
   const [taxMethod, setTaxMethod] = useState<Settings["rsuTaxMethod"]>(s.rsuTaxMethod ?? "withhold");
   const [manual, setManual] = useState<ManualRow[]>(Object.entries(s.manualPrices).map(([symbol, price]) => ({ symbol, price: String(price) })));
@@ -58,8 +64,8 @@ function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit, sy
   const save = async () => {
     const errs: string[] = [];
     if (leave && !isIsoDate(leave)) errs.push("Leave date must be a valid date.");
-    const el = parseNumber(election);
-    if (el == null || el < 0 || el > 100) errs.push("Withholding election must be between 0 and 100.");
+    const wh = parseWithholding(withholding, false);
+    errs.push(...wh.errors);
     const manualPrices: Record<string, number> = {};
     for (const r of manual) {
       if (!r.symbol.trim() && !r.price.trim()) continue;
@@ -88,7 +94,7 @@ function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit, sy
     const next: Settings = {
       ...s,
       leaveDate: leave || null,
-      withholdElectionPct: el!,
+      withholding: wh.value!,
       roundingRule: rounding,
       rsuTaxMethod: taxMethod,
       manualPrices,
@@ -151,8 +157,15 @@ function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit, sy
             <h3 id="set-withhold" className="text-sm font-semibold">
               RSU withholding
             </h3>
+            <div className="grid gap-3 sm:grid-cols-3">
+              {WITHHOLDING_BUCKETS.map((b) => (
+                <Field key={b.key} label={`${b.name} (%)`} type="number" value={withholding[b.key]} onChange={(v) => setWithholding({ ...withholding, [b.key]: v })} hint={b.hint} />
+              ))}
+            </div>
+            <p className="text-muted-foreground text-xs">
+              Election: {electionText(withholding)} of each vest. Global default; each award can override any of these. A vest keeps the split it was recorded with.
+            </p>
             <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Withholding election (%)" type="number" value={election} onChange={setElection} hint="Global default; each award can override it" />
               <SelectField
                 label="Rounding of withheld shares"
                 value={rounding}

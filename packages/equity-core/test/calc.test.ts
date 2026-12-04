@@ -158,7 +158,9 @@ describe("rsu", () => {
     expect(rsuRealizedForSales(SALES, {}).missing).toEqual(["s1", "s2"]);
   });
   it("vest tax event shape", () => {
-    expect(rsuVestTaxEvent(allVests()[0]!)).toEqual({ type: "rsu-vest", date: "2026-02-15", ordinaryIncome: 4000, capitalGain: 0, holdingPeriod: "none", withheld: 880 });
+    expect(rsuVestTaxEvent(allVests()[0]!, { federalPct: 22, statePct: 5, otherPct: 7.65 })).toEqual({ type: "rsu-vest", date: "2026-02-15", ordinaryIncome: 4000, capitalGain: 0, holdingPeriod: "none", withheld: 880, withheldSplit: { federal: 880, state: 200, other: 306 } });
+    // A vest recorded with its own split uses it.
+    expect(rsuVestTaxEvent({ ...allVests()[0]!, withholding: { federalPct: 37, statePct: 0, otherPct: 0 } }, { federalPct: 22, statePct: 5, otherPct: 7.65 }).withheldSplit).toEqual({ federal: 1480, state: 0, other: 0 });
   });
 
   it("property: net + withheld = gross, withheld within [0, gross]", () => {

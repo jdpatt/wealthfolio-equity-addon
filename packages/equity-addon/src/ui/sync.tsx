@@ -60,7 +60,7 @@ import { listActivities, toAccountActivity, writableAccounts, writeLotNote, type
 import { fmtCurrency, fmtDate, fmtPrice, fmtShares } from "../format";
 import { heldMismatches, holdingLabel, lotsView, splitDecision, splitLabel, todoItems, type DuePurchase, type LotsView, type SkippedItem, type TodoItem } from "../lotsView";
 import type { Runtime } from "../runtime";
-import { currentPriceFor, describeError, needsInput, parseNumber, snoozeVest, vestRow, type PricingCtx } from "../viewModel";
+import { WITHHOLDING_BUCKETS, currentPriceFor, describeError, needsInput, parseNumber, parseWithholding, snoozeVest, vestRow, withholdingFor, withholdingText, type PricingCtx, type WithholdingText } from "../viewModel";
 import type { MenuAction } from "./menus";
 import { ErrorList, Field, Notice, SelectField, SwitchField, submitOnEnter } from "./parts";
 import type { Actions, Data } from "./types";
@@ -806,6 +806,7 @@ function RecordVestBody(p: { award: Award; vest: VestEvent; pricing: PricingCtx;
   const cover = (p.pricing.settings.rsuTaxMethod ?? "withhold") === "sell-to-cover";
   const converts = vest.status === "confirmed" && (vest.sellToCover != null) !== cover;
   const [coverPrice, setCoverPrice] = useState(vest.sellToCover?.price != null ? String(vest.sellToCover.price) : "");
+  const [withholding, setWithholding] = useState<WithholdingText>(() => withholdingText(vest.withholding ?? withholdingFor(award, p.pricing.settings)));
   const [errors, setErrors] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
 
@@ -820,10 +821,13 @@ function RecordVestBody(p: { award: Award; vest: VestEvent; pricing: PricingCtx;
     if (s != null && w != null && w > s) errs.push("Withheld shares cannot exceed actual shares.");
     const cp = cover && coverPrice.trim() ? parseNumber(coverPrice) : null;
     if (cover && coverPrice.trim() && (cp == null || cp <= 0)) errs.push("Sale price must be more than zero, or empty to use the FMV.");
+    const wh = parseWithholding(withholding, false);
+    errs.push(...wh.errors);
     setErrors(errs);
     if (errs.length) return;
     const confirmed = confirmVest(vest, { shares: s!, fmv: f!, sharesWithheld: w! });
     delete confirmed.snoozedUntil;
+    confirmed.withholding = wh.value!;
     if (cover) confirmed.sellToCover = { ...(cp != null ? { price: cp } : {}), ...(vest.sellToCover?.activityId ? { activityId: vest.sellToCover.activityId } : {}) };
     else delete confirmed.sellToCover;
     setBusy(true);
@@ -862,6 +866,15 @@ function RecordVestBody(p: { award: Award; vest: VestEvent; pricing: PricingCtx;
         <Notice kind="warning">This vest was recorded as {cover ? "shares withheld" : "sell to cover"}. Saving records it as {cover ? "sell to cover" : "shares withheld"}, as Settings says now.</Notice>
       ) : null}
       {cover ? <Field label="Sale price per share" type="number" value={coverPrice} onChange={setCoverPrice} placeholder={fmv} hint="Empty uses the FMV" /> : null}
+      <fieldset className="space-y-2">
+        <legend className="text-sm font-semibold">Tax withheld (% of the vest value)</legend>
+        <div className="grid gap-3 sm:grid-cols-3">
+          {WITHHOLDING_BUCKETS.map((b) => (
+            <Field key={b.key} label={b.name} type="number" value={withholding[b.key]} onChange={(v) => setWithholding({ ...withholding, [b.key]: v })} hint={b.hint} />
+          ))}
+        </div>
+        <p className="text-muted-foreground text-xs">From your settings; change them if your vest statement shows other rates. Kept with this vest.</p>
+      </fieldset>
       <ErrorList errors={errors} />
       <DialogFooter>
         <Button type="button" variant="outline" onClick={p.onClose} disabled={busy}>

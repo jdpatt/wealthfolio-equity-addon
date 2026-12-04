@@ -47,9 +47,22 @@ describe("repository basics", () => {
     await repo.importAll({ ...(await repo.exportAll()), settings: legacy as never });
     expect(JSON.parse((await kv.get(Keys.settings))!)).toEqual(SETTINGS);
   });
+  it("migrates schema 1 withholding: the single election moves to federal, keeping the total", async () => {
+    const { kv, repo } = repoOf();
+    const { withholding: _w, ...rest } = SETTINGS;
+    await kv.set(Keys.settings, JSON.stringify({ ...rest, withholdElectionPct: 34.5 }));
+    expect((await repo.getSettings()).withholding).toEqual({ federalPct: 34.5, statePct: 0, otherPct: 0 });
+    expect("withholdElectionPct" in (await repo.getSettings())).toBe(false);
+    await kv.set(Keys.award("a"), JSON.stringify({ ...award("a"), withholdElectionPct: 30 }));
+    await kv.set(Keys.index, JSON.stringify({ schemaVersion: 1, awardIds: ["a"], offeringIds: [], saleChunks: {}, modified: {} }));
+    expect(await repo.getAward("a")).toEqual({ ...award("a"), withholding: { federalPct: 30, statePct: 0, otherPct: 0 } });
+    // A schema 1 export imports the same way.
+    await repo.importAll({ ...(await repo.exportAll()), schemaVersion: 1, awards: [{ ...award("b"), withholdElectionPct: 25 } as Award] });
+    expect(JSON.parse((await kv.get(Keys.award("b")))!)).toEqual({ ...award("b"), withholding: { federalPct: 25, statePct: 0, otherPct: 0 } });
+  });
   it("round-trips settings, awards, offerings and writes the index last", async () => {
     const { kv, repo } = repoOf();
-    expect(await repo.getSettings()).toMatchObject({ withholdElectionPct: 22 }); // defaults
+    expect(await repo.getSettings()).toMatchObject({ withholding: { federalPct: 22, statePct: 0, otherPct: 0 } }); // defaults
     await repo.saveSettings(SETTINGS);
     for (const a of AWARDS) await repo.saveAward(a);
     for (const o of OFFERINGS) await repo.saveOffering(o);

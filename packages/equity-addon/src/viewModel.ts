@@ -32,6 +32,9 @@ import {
   type ISODate,
   type SaleEvent,
   type Settings,
+  type WithholdingSplit,
+  effectiveWithholding,
+  withholdingTotalPct,
   type VestEvent,
   type VestStatus,
 } from "equity-core";
@@ -137,7 +140,44 @@ export function currentPriceFor(symbol: string, ctx: PricingCtx): number | null 
   return manualFor(ctx.settings.manualPrices, symbol);
 }
 
-export const electionFor = (award: Award, s: Settings): number => award.withholdElectionPct ?? s.withholdElectionPct;
+/** The award's withholding split in effect: its overrides, else the global buckets. */
+export const withholdingFor = (award: Award, s: Settings): WithholdingSplit => effectiveWithholding(s.withholding, award.withholding);
+/** The award's withholding election: the sum of its split. */
+export const electionFor = (award: Award, s: Settings): number => withholdingTotalPct(withholdingFor(award, s));
+
+export type WithholdingBucket = keyof WithholdingSplit;
+export const WITHHOLDING_BUCKETS: readonly { key: WithholdingBucket; name: string; hint: string }[] = [
+  { key: "federalPct", name: "Federal", hint: "Federal income tax" },
+  { key: "statePct", name: "State", hint: "State income tax" },
+  { key: "otherPct", name: "Other", hint: "Social Security, Medicare and the like" },
+];
+export type WithholdingText = Record<WithholdingBucket, string>;
+export const withholdingText = (w: Partial<WithholdingSplit> | undefined): WithholdingText => ({
+  federalPct: numText(w?.federalPct),
+  statePct: numText(w?.statePct),
+  otherPct: numText(w?.otherPct),
+});
+
+/**
+ * Parses the bucket fields. `blankAllowed`: a blank bucket is left out (an award override); otherwise every
+ * bucket is required. Each bucket and the total must be 0 to 100.
+ */
+export function parseWithholding(t: WithholdingText, blankAllowed: true, base: WithholdingSplit): FormResult<Partial<WithholdingSplit>>;
+export function parseWithholding(t: WithholdingText, blankAllowed: false): FormResult<WithholdingSplit>;
+export function parseWithholding(t: WithholdingText, blankAllowed: boolean, base?: WithholdingSplit): FormResult<Partial<WithholdingSplit>> {
+  const errors: string[] = [];
+  const out: Partial<WithholdingSplit> = {};
+  for (const { key, name } of WITHHOLDING_BUCKETS) {
+    if (blankAllowed && t[key].trim() === "") continue;
+    const n = parseNumber(t[key]);
+    if (n == null || n < 0 || n > 100) errors.push(`${name} withholding must be between 0 and 100.`);
+    else out[key] = n;
+  }
+  if (!errors.length && withholdingTotalPct(effectiveWithholding(base ?? { federalPct: 0, statePct: 0, otherPct: 0 }, out)) > 100) {
+    errors.push("Total withholding must be 100% or less.");
+  }
+  return errors.length ? { errors } : { value: out, errors };
+}
 
 // ------------------------------------------------------------------ vest rows
 export interface VestRow {
@@ -458,9 +498,9 @@ export function groupByMonth(rows: readonly UnvestedRow[]): MonthGroup[] {
   return groups;
 }
 
-export type ChartRange = "3M" | "6M" | "1Y" | "2Y" | "3Y" | "All";
-export const CHART_RANGES: readonly ChartRange[] = ["3M", "6M", "1Y", "2Y", "3Y", "All"];
-const RANGE_MONTHS: Record<Exclude<ChartRange, "All">, number> = { "3M": 3, "6M": 6, "1Y": 12, "2Y": 24, "3Y": 36 };
+export type ChartRange = "3M" | "6M" | "1Y" | "2Y" | "3Y" | "4Y" | "All";
+export const CHART_RANGES: readonly ChartRange[] = ["3M", "6M", "1Y", "2Y", "3Y", "4Y", "All"];
+const RANGE_MONTHS: Record<Exclude<ChartRange, "All">, number> = { "3M": 3, "6M": 6, "1Y": 12, "2Y": 24, "3Y": 36, "4Y": 48 };
 
 export interface ChartPoint {
   date: ISODate;
@@ -568,12 +608,12 @@ export interface AwardForm {
   grantDate: string;
   totalShares: string;
   notes: string;
-  /** Blank means "use the global election". */
-  election: string;
+  /** Per-bucket override; a blank bucket uses the global one. */
+  withholding: WithholdingText;
   rows: AwardFormRow[];
 }
 
-export const emptyAwardForm = (): AwardForm => ({ id: null, awardNumber: "", symbol: "", grantDate: "", totalShares: "", notes: "", election: "", rows: [] });
+export const emptyAwardForm = (): AwardForm => ({ id: null, awardNumber: "", symbol: "", grantDate: "", totalShares: "", notes: "", withholding: withholdingText(undefined), rows: [] });
 
 export function awardToForm(a: Award): AwardForm {
   return {
@@ -583,7 +623,7 @@ export function awardToForm(a: Award): AwardForm {
     grantDate: a.grantDate,
     totalShares: String(a.totalShares),
     notes: a.notes,
-    election: numText(a.withholdElectionPct),
+    withholding: withholdingText(a.withholding),
     rows: a.vests.map((v) => ({ id: v.id, vestDate: v.vestDate, shares: String(v.shares) })),
   };
 }
@@ -600,16 +640,13 @@ export function formToAward(form: AwardForm, existing: Award | null, ctx: Pricin
   if (!isIsoDate(form.grantDate)) errors.push("Grant date must be a valid date.");
   const total = parseNumber(form.totalShares);
   if (total == null || total <= 0) errors.push("Total shares must be a positive number.");
-  let election: number | undefined;
-  if (form.election.trim() !== "") {
-    const e = parseNumber(form.election);
-    if (e == null || e < 0 || e > 100) errors.push("Election override must be between 0 and 100.");
-    else election = e;
-  }
+  const w = parseWithholding(form.withholding, true, ctx.settings.withholding);
+  errors.push(...w.errors);
+  const override = w.value && Object.keys(w.value).length ? w.value : undefined;
   const seen = new Set<string>();
   const prior = new Map((existing?.vests ?? []).map((v) => [v.id, v]));
   const vests: VestEvent[] = [];
-  const effectiveElection = election ?? ctx.settings.withholdElectionPct;
+  const effectiveElection = withholdingTotalPct(effectiveWithholding(ctx.settings.withholding, override));
   form.rows.forEach((row, i) => {
     const n = i + 1;
     const shares = parseNumber(row.shares);
@@ -637,7 +674,7 @@ export function formToAward(form: AwardForm, existing: Award | null, ctx: Pricin
     notes: form.notes.trim(),
     vests: scanVests(vests, ctx.today).sort((a, b) => (a.vestDate < b.vestDate ? -1 : a.vestDate > b.vestDate ? 1 : 0)),
   };
-  if (election !== undefined) award.withholdElectionPct = election;
+  if (override) award.withholding = override;
   const number = form.awardNumber.trim();
   if (number) award.awardNumber = number;
   return { value: award, errors };

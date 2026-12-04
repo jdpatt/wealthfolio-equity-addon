@@ -1,9 +1,9 @@
 {
   "format": "equity-core-export",
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "exportedAt": "2026-12-01T00:00:00.000Z",
   "index": {
-    "schemaVersion": 1,
+    "schemaVersion": 2,
     "awardIds": [
       "acme-g1",
       "acme-g2"
@@ -21,7 +21,7 @@
   },
   "settings": {
     "leaveDate": "2027-09-30",
-    "withholdElectionPct": 22,
+    "withholding": { "federalPct": 22, "statePct": 4.5, "otherPct": 7.65 },
     "roundingRule": "nearest",
     "manualPrices": {
       "ACME": 45
@@ -130,8 +130,8 @@
       "symbol": "ACME",
       "grantDate": "2025-11-01",
       "totalShares": 600,
-      "withholdElectionPct": 30,
-      "notes": "SYNTHETIC demo grant, 30% election override",
+      "withholding": { "federalPct": 30 },
+      "notes": "SYNTHETIC demo grant, 30% federal override",
       "vests": [
         {
           "id": "acme-g2-v1",

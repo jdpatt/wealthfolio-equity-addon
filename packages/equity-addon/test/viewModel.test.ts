@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_SETTINGS, EquityRepository, ValueTooLargeError, confirmVest, type Award, type EsppOffering, type Settings, type VestEvent } from "equity-core";
 import {
+  electionFor,
+  parseWithholding,
+  withholdingFor,
   addMonths,
   awardLabel,
   awardShareSplit,
@@ -100,7 +103,7 @@ describe("award form", () => {
   it("builds an award with forecast vests priced from quotes, sorted, scanned and election-aware", () => {
     const form = {
       ...base(),
-      election: "30",
+      withholding: { federalPct: "22", statePct: "8", otherPct: "" },
       rows: [
         { id: "v2", vestDate: "2027-03-01", shares: "50" },
         { id: "v1", vestDate: "2026-11-30", shares: "50" },
@@ -111,7 +114,8 @@ describe("award form", () => {
     const a = r.value!;
     expect(a.symbol).toBe("ACME");
     expect(a.id).toBe("award-acme-id");
-    expect(a.withholdElectionPct).toBe(30);
+    expect(a.withholding).toEqual({ federalPct: 22, statePct: 8 }); // blank "other" uses the global one
+    expect(awardToForm(a).withholding).toEqual({ federalPct: "22", statePct: "8", otherPct: "" });
     expect(a.vests.map((v) => v.id)).toEqual(["v1", "v2"]);
     expect(a.vests[0]).toMatchObject({ status: "awaiting-confirmation", estFmv: 44, estSharesWithheld: 15, estNetShares: 35 });
     expect(a.vests[1]!.status).toBe("forecast");
@@ -125,12 +129,15 @@ describe("award form", () => {
   });
 
   it("validates fields", () => {
-    const r = formToAward({ ...emptyAwardForm(), election: "200", rows: [{ id: "v", vestDate: "bad", shares: "-1" }] }, null, ctx());
+    const r = formToAward({ ...emptyAwardForm(), withholding: { federalPct: "200", statePct: "", otherPct: "" }, rows: [{ id: "v", vestDate: "bad", shares: "-1" }] }, null, ctx());
     expect(r.value).toBeUndefined();
     expect(r.errors.join("|")).toMatch(/Symbol is required/);
     expect(r.errors.join("|")).toMatch(/Grant date/);
     expect(r.errors.join("|")).toMatch(/Total shares/);
-    expect(r.errors.join("|")).toMatch(/Election override/);
+    expect(r.errors.join("|")).toMatch(/Federal withholding must be between 0 and 100/);
+    const over = formToAward({ ...base(), withholding: { federalPct: "60", statePct: "", otherPct: "45" }, rows: [] }, null, ctx());
+    expect(over.errors).toEqual(["Total withholding must be 100% or less."]);
+    expect("withholding" in formToAward({ ...base(), rows: [] }, null, ctx()).value!).toBe(false);
     expect(r.errors.join("|")).toMatch(/Vest 1: date/);
     expect(r.errors.join("|")).toMatch(/Vest 1: shares/);
   });
@@ -237,11 +244,23 @@ describe("awardLabel", () => {
   });
 });
 
+describe("withholding split", () => {
+  const s = { ...DEFAULT_SETTINGS, withholding: { federalPct: 22, statePct: 4.5, otherPct: 7.65 } };
+  it("the election is the sum of the award's split, each bucket overridable", () => {
+    expect(electionFor(mkAward({ id: "a", vests: [] }), s)).toBe(34.15);
+    expect(withholdingFor(mkAward({ id: "a", vests: [], withholding: { federalPct: 37 } }), s)).toEqual({ federalPct: 37, statePct: 4.5, otherPct: 7.65 });
+  });
+  it("parses every bucket when blanks are not allowed", () => {
+    expect(parseWithholding({ federalPct: "22", statePct: "4.5", otherPct: "7.65" }, false)).toEqual({ value: { federalPct: 22, statePct: 4.5, otherPct: 7.65 }, errors: [] });
+    expect(parseWithholding({ federalPct: "22", statePct: "", otherPct: "x" }, false).errors).toEqual(["State withholding must be between 0 and 100.", "Other withholding must be between 0 and 100."]);
+  });
+});
+
 describe("vestRow", () => {
   it("uses the per-award election override and the rounding rule", () => {
     const v = mkVest("a", "2027-03-01");
-    expect(vestRow(mkAward({ id: "a", vests: [v], withholdElectionPct: 25.5 }), v, ctx({ roundingRule: "floor" })).withheld).toBe(25);
-    expect(vestRow(mkAward({ id: "a", vests: [v], withholdElectionPct: 25.5 }), v, ctx({ roundingRule: "ceil" })).withheld).toBe(26);
+    expect(vestRow(mkAward({ id: "a", vests: [v], withholding: { federalPct: 20, statePct: 5.5 } }), v, ctx({ roundingRule: "floor" })).withheld).toBe(25);
+    expect(vestRow(mkAward({ id: "a", vests: [v], withholding: { otherPct: 3.5 } }), v, ctx({ roundingRule: "ceil" })).withheld).toBe(26);
   });
   it("gives null values when no price exists", () => {
     const v = mkVest("a", "2027-03-01");
@@ -388,7 +407,7 @@ describe("cumulativeSeries", () => {
       { date: "2027-03-02", shares: 0, value: 0 },
     ]);
   });
-  it("6M, 1Y, 2Y and 3Y cut off at today + N months and extend the last step to the range end", () => {
+  it("6M, 1Y, 2Y, 3Y and 4Y cut off at today + N months and extend the last step to the range end", () => {
     expect(cumulativeSeries(rows, "6M", TODAY).map((p) => [p.date, p.shares])).toEqual([
       [TODAY, 0],
       ["2027-03-01", 130],
@@ -399,6 +418,7 @@ describe("cumulativeSeries", () => {
     expect(cumulativeSeries(rows, "1Y", TODAY).at(-1)).toMatchObject({ date: "2027-12-02", shares: 280 });
     expect(cumulativeSeries(rows, "2Y", TODAY).at(-1)).toMatchObject({ date: "2028-12-02", shares: 380 });
     expect(cumulativeSeries(rows, "3Y", TODAY).at(-1)).toMatchObject({ date: "2029-12-02", shares: 430 });
+    expect(cumulativeSeries(rows, "4Y", TODAY).at(-1)).toMatchObject({ date: "2030-12-02", shares: 430 });
   });
   it("is just the start point when there is nothing to vest", () => {
     expect(cumulativeSeries([], "All", TODAY)).toEqual([{ date: TODAY, shares: 0, value: 0 }]);
@@ -469,7 +489,7 @@ describe("previewImport", () => {
     const repo = new EquityRepository(makeKv(new MemoryStorage()), { addonId: "equity-comp" });
     await repo.saveAward({ id: "a", symbol: "X", grantDate: "2026-01-01", totalShares: 2, notes: "", vests: [{ id: "v", vestDate: "2027-01-01", shares: 2, status: "forecast", estFmv: 1, estSharesWithheld: 0, estNetShares: 2, activityIds: [] }] });
     const p = previewImport(await repo.exportJson());
-    expect(p).toMatchObject({ ok: true, awards: 1, vests: 1, offerings: 0, purchases: 0, sales: 0, hasSettings: false, schemaVersion: 1 });
+    expect(p).toMatchObject({ ok: true, awards: 1, vests: 1, offerings: 0, purchases: 0, sales: 0, hasSettings: false, schemaVersion: 2 });
   });
   it("rejects bad input with a reason", () => {
     expect(previewImport("{").error).toMatch(/not valid JSON/);

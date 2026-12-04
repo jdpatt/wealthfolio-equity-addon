@@ -100,7 +100,7 @@ describe("tab render smoke", () => {
   it("Awards: unvested total, chart controls, month-grouped table with the required columns", async () => {
     const out = html(AwardsTab, await props());
     expect(out).toContain("Unvested total");
-    for (const t of ["Shares", "Market value", "3M", "6M", "1Y", "2Y", "3Y", "All"]) expect(out).toContain(t);
+    for (const t of ["Shares", "Market value", "3M", "6M", "1Y", "2Y", "3Y", "4Y", "All"]) expect(out).toContain(t);
     for (const c of ["Vested shares", "Unvested shares", "Vesting date", "Quantity", "Current market value", "Award date", "Symbol", "Award ID", "Type"]) expect(out).toContain(c);
     expect(out).toContain("RSU");
     expect(out).toContain("A-1001");

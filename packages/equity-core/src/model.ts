@@ -69,9 +69,30 @@ export interface EsppRates {
 }
 export const DEFAULT_ESPP_RATES: EsppRates = { ordinaryPct: 32, shortTermCapGainPct: 32, longTermCapGainPct: 15 };
 
+/**
+ * RSU tax withheld at vest, as percents of the vest value, by bucket: federal income tax, state income tax,
+ * and other (Social Security, Medicare and the like). Their sum is the withholding election.
+ */
+export interface WithholdingSplit {
+  federalPct: number;
+  statePct: number;
+  otherPct: number;
+}
+
+/** The withholding election: the sum of the buckets. */
+export const withholdingTotalPct = (w: WithholdingSplit): number => roundTo(w.federalPct + w.statePct + w.otherPct, 6);
+
+/** The split in effect: each bucket the override sets, else the global one. */
+export const effectiveWithholding = (global: WithholdingSplit, override?: Partial<WithholdingSplit>): WithholdingSplit => ({
+  federalPct: override?.federalPct ?? global.federalPct,
+  statePct: override?.statePct ?? global.statePct,
+  otherPct: override?.otherPct ?? global.otherPct,
+});
+
 export interface Settings {
   leaveDate: ISODate | null;
-  withholdElectionPct: number;
+  /** Global withholding split; each award can override any bucket. */
+  withholding: WithholdingSplit;
   /**
    * How the employer pays RSU tax: keeps shares back ("withhold") or delivers every share and sells
    * some ("sell-to-cover"). Applied when a vest is recorded; each vest keeps the method it was recorded with.
@@ -102,7 +123,7 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   leaveDate: null,
-  withholdElectionPct: 22,
+  withholding: { federalPct: 22, statePct: 0, otherPct: 0 },
   rsuTaxMethod: "withhold",
   tickers: {},
   splits: [],
@@ -151,6 +172,11 @@ export interface VestEvent {
    * defaults to the vest FMV; `activityId` is the Wealthfolio SELL that recorded it, once linked.
    */
   sellToCover?: { price?: number; activityId?: string };
+  /**
+   * The withholding split recorded with the vest (set when it is confirmed). Absent on forecast vests and on
+   * vests recorded before 0.6.0: those use the award's split in effect.
+   */
+  withholding?: WithholdingSplit;
   activityIds: string[];
   /** "Not yet" snooze: while `snoozedUntil > today` an awaiting vest is not prompted for. */
   snoozedUntil?: ISODate;
@@ -169,8 +195,8 @@ export interface Award {
   grantDate: ISODate;
   totalShares: number;
   notes: string;
-  /** Per-award override of Settings.withholdElectionPct. */
-  withholdElectionPct?: number;
+  /** Per-award override of Settings.withholding; a bucket left out uses the global one. */
+  withholding?: Partial<WithholdingSplit>;
   vests: VestEvent[];
 }
 
@@ -239,6 +265,8 @@ export interface TaxEvent {
   capitalGain: number;
   holdingPeriod: "short" | "long" | "none";
   withheld: number;
+  /** RSU vest only: tax withheld by bucket (vest value x each bucket's percent). */
+  withheldSplit?: { federal: number; state: number; other: number };
 }
 /** Output side of the deferred tax engine; shape only. */
 export interface TaxResult {

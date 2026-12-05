@@ -384,6 +384,7 @@ export function App({ runtime }: { runtime: Runtime }) {
             open={esppDlg.open}
             offering={esppDlg.offering}
             defaultLookback={data.settings.esppLookback}
+            today={today}
             onClose={() => setEsppDlg((d) => ({ ...d, open: false }))}
             onSave={actions.saveOffering}
           />

@@ -10,7 +10,6 @@ import {
   esppPurchasePrice,
   esppQualifyingDate,
   filterByLeaveDate,
-  filterPurchasesByLeaveDate,
   fmvForDate,
   forecastVest,
   forecastVestEvent,
@@ -294,6 +293,8 @@ export interface UnvestedView {
   rows: UnvestedRow[];
   /** Forecast vests dated after the leave date (hidden everywhere). */
   excludedCount: number;
+  /** The hidden vests; the chart still draws them, shaded. */
+  excludedRows: UnvestedRow[];
 }
 
 /** Forecast vests, minus those after the leave date, sorted by date. Valued at the CURRENT price. */
@@ -317,8 +318,8 @@ export function unvestedRows(awards: readonly Award[], ctx: PricingCtx): Unveste
     }
   }
   all.sort((a, b) => (a.vestDate < b.vestDate ? -1 : a.vestDate > b.vestDate ? 1 : a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-  const { included, excludedCount } = filterByLeaveDate(all, (r) => r.vestDate, ctx.settings.leaveDate);
-  return { rows: included, excludedCount };
+  const { included, excluded, excludedCount } = filterByLeaveDate(all, (r) => r.vestDate, ctx.settings.leaveDate);
+  return { rows: included, excludedCount, excludedRows: excluded };
 }
 
 export interface PositionLine {
@@ -462,6 +463,7 @@ export function upcomingEvents(awards: readonly Award[], offerings: readonly Esp
     events.push({ key: `v:${r.key}`, kind: "vest", date: r.vestDate, daysAway: 0, symbol: r.symbol, ref: r.awardId, shares: r.shares, value: r.value });
   }
   for (const r of esppRows(offerings, ctx).rows) {
+    if (r.afterLeave) continue;
     const base = { symbol: r.offering.symbol, ref: r.offering.offeringDate, shares: r.purchase.shares, value: r.currentValue, daysAway: 0 };
     if (r.purchase.status === "forecast") {
       if (r.purchase.purchaseDate >= ctx.today) events.push({ ...base, key: `p:${r.key}`, kind: "purchase", date: r.purchase.purchaseDate });
@@ -560,22 +562,19 @@ export interface EsppRow {
   gain: number | null;
   qualifyingDate: ISODate;
   status: EsppStatus;
+  /** An expected purchase dated after the leave date: listed, but flagged and left out of upcoming events. */
+  afterLeave: boolean;
 }
 
-/** Non-skipped purchases (forecast ones after the leave date are dropped), newest purchase first. */
-export function esppRows(offerings: readonly EsppOffering[], ctx: PricingCtx): { rows: EsppRow[]; excludedCount: number } {
+/** Non-skipped purchases, newest purchase first. Expected ones after the leave date are kept and flagged. */
+export function esppRows(offerings: readonly EsppOffering[], ctx: PricingCtx): { rows: EsppRow[] } {
   const rows: EsppRow[] = [];
-  let excludedCount = 0;
+  const leave = ctx.settings.leaveDate;
   for (const o of offerings) {
     const price = currentPriceFor(o.symbol, ctx);
-    const keep = filterPurchasesByLeaveDate(
-      o.purchases.filter((p) => p.status === "forecast"),
-      ctx.settings.leaveDate,
-    );
-    excludedCount += keep.excludedCount;
-    const kept = new Set(keep.included.map((p) => p.id));
     for (const p of o.purchases) {
-      if (p.status === "skipped" || (p.status === "forecast" && !kept.has(p.id))) continue;
+      if (p.status === "skipped") continue;
+      const afterLeave = p.status === "forecast" && leave != null && p.purchaseDate > leave;
       const qd = esppQualifyingDate(o.offeringDate, p.purchaseDate);
       const currentValue = price == null ? null : roundMoney(p.shares * price);
       rows.push({
@@ -587,11 +586,12 @@ export function esppRows(offerings: readonly EsppOffering[], ctx: PricingCtx): {
         gain: currentValue == null ? null : roundMoney(currentValue - p.totalPaid),
         qualifyingDate: qd,
         status: esppStatus(qd, ctx.today),
+        afterLeave,
       });
     }
   }
   rows.sort((a, b) => (a.purchase.purchaseDate < b.purchase.purchaseDate ? 1 : a.purchase.purchaseDate > b.purchase.purchaseDate ? -1 : 0));
-  return { rows, excludedCount };
+  return { rows };
 }
 
 // ------------------------------------------------------------------ award form
@@ -608,12 +608,14 @@ export interface AwardForm {
   grantDate: string;
   totalShares: string;
   notes: string;
+  /** Info only: what the vest FMV is based on. */
+  fmvBasis: string;
   /** Per-bucket override; a blank bucket uses the global one. */
   withholding: WithholdingText;
   rows: AwardFormRow[];
 }
 
-export const emptyAwardForm = (): AwardForm => ({ id: null, awardNumber: "", symbol: "", grantDate: "", totalShares: "", notes: "", withholding: withholdingText(undefined), rows: [] });
+export const emptyAwardForm = (): AwardForm => ({ id: null, awardNumber: "", symbol: "", grantDate: "", totalShares: "", notes: "", fmvBasis: "", withholding: withholdingText(undefined), rows: [] });
 
 export function awardToForm(a: Award): AwardForm {
   return {
@@ -623,6 +625,7 @@ export function awardToForm(a: Award): AwardForm {
     grantDate: a.grantDate,
     totalShares: String(a.totalShares),
     notes: a.notes,
+    fmvBasis: a.fmvBasis ?? "",
     withholding: withholdingText(a.withholding),
     rows: a.vests.map((v) => ({ id: v.id, vestDate: v.vestDate, shares: String(v.shares) })),
   };
@@ -677,6 +680,8 @@ export function formToAward(form: AwardForm, existing: Award | null, ctx: Pricin
   if (override) award.withholding = override;
   const number = form.awardNumber.trim();
   if (number) award.awardNumber = number;
+  const basis = form.fmvBasis.trim();
+  if (basis) award.fmvBasis = basis;
   return { value: award, errors };
 }
 
@@ -735,6 +740,33 @@ export function offeringToForm(o: EsppOffering): EsppForm {
       status: p.status,
     })),
   };
+}
+
+export interface ExpectedPurchaseOpts {
+  /** Offering length in months. */
+  lengthMonths: number;
+  /** Months between purchases. */
+  everyMonths: number;
+  today: ISODate;
+}
+
+/**
+ * Expected purchase rows for the rest of an offering: one every `everyMonths` after the offering date, up to
+ * `lengthMonths`, skipping dates already in the form or before today. Shares and purchase FMV start from the
+ * latest purchase already listed (blank when there is none) so the user can correct them.
+ */
+export function expectedPurchases(form: EsppForm, opts: ExpectedPurchaseOpts, idGen: (p: string) => string = newId): EsppPurchaseForm[] {
+  const { lengthMonths, everyMonths, today } = opts;
+  if (!isIsoDate(form.offeringDate) || !(everyMonths >= 1) || !(lengthMonths >= everyMonths)) return [];
+  const have = new Set(form.purchases.map((r) => r.purchaseDate));
+  const latest = form.purchases.filter((r) => isIsoDate(r.purchaseDate)).sort((a, b) => (a.purchaseDate < b.purchaseDate ? 1 : -1))[0];
+  const out: EsppPurchaseForm[] = [];
+  for (let m = everyMonths; m <= lengthMonths; m += everyMonths) {
+    const date = addMonths(form.offeringDate, m);
+    if (date < today || have.has(date)) continue;
+    out.push({ id: idGen("purchase"), purchaseDate: date, purchaseFmv: latest?.purchaseFmv ?? "", price: "", shares: latest?.shares ?? "", status: "forecast" });
+  }
+  return out;
 }
 
 /** Computed price for a purchase row, or null when inputs are incomplete. */

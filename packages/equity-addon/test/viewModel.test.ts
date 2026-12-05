@@ -12,6 +12,7 @@ import {
   equityPosition,
   esppRows,
   esppStatus,
+  expectedPurchases,
   groupByMonth,
   nextVest,
   upcomingEvents,
@@ -126,6 +127,13 @@ describe("award form", () => {
     expect(withNumber.awardNumber).toBe("A-1001");
     expect(awardToForm(withNumber).awardNumber).toBe("A-1001");
     expect("awardNumber" in formToAward({ ...base(), rows: [] }, null, ctx()).value!).toBe(false);
+  });
+
+  it("keeps an optional info-only FMV basis through the form and omits it when blank", () => {
+    const withBasis = formToAward({ ...base(), fmvBasis: " Closing price on vest date ", rows: [] }, null, ctx()).value!;
+    expect(withBasis.fmvBasis).toBe("Closing price on vest date");
+    expect(awardToForm(withBasis).fmvBasis).toBe("Closing price on vest date");
+    expect("fmvBasis" in formToAward({ ...base(), rows: [] }, null, ctx()).value!).toBe(false);
   });
 
   it("validates fields", () => {
@@ -282,6 +290,7 @@ describe("unvestedRows", () => {
     const v = unvestedRows([awardA, awardB], ctx({ leaveDate: "2027-03-15" }));
     expect(v.rows.map((r) => r.vest.id)).toEqual(["a", "e", "b"]);
     expect(v.excludedCount).toBe(3);
+    expect(v.excludedRows.map((r) => r.vest.id)).toEqual(["c", "d", "f"]);
   });
   it("leaves value null without a price", () => {
     expect(unvestedRows([{ ...awardB, symbol: "NOPE" }], ctx()).rows[0]!.value).toBeNull();
@@ -433,8 +442,7 @@ describe("esppStatus and esppRows", () => {
     expect(esppStatus("2027-12-02", TODAY).label).toBe("Not yet (365 days)");
   });
   it("builds a row per non-skipped purchase with current value, gain, qualifying date and status", () => {
-    const { rows, excludedCount } = esppRows([offeringX], ctx());
-    expect(excludedCount).toBe(0);
+    const { rows } = esppRows([offeringX], ctx());
     expect(rows.map((r) => r.purchase.id)).toEqual(["p2", "p1", "p3"]); // newest purchase first
     const p1 = rows.find((r) => r.purchase.id === "p1")!;
     expect(p1).toMatchObject({ currentValue: 440, gain: 100, qualifyingDate: "2027-05-01" });
@@ -443,12 +451,27 @@ describe("esppStatus and esppRows", () => {
     expect(p3.qualifyingDate).toBe("2026-11-02");
     expect(p3.status.qualified).toBe(true);
   });
-  it("drops expected purchases after the leave date and skipped purchases; null value without price", () => {
+  it("keeps expected purchases after the leave date but flags them; drops skipped; null value without price", () => {
     const withSkip: EsppOffering = { ...offeringX, purchases: [...offeringX.purchases, { ...offeringX.purchases[0]!, id: "p4", status: "skipped" }] };
     const r = esppRows([withSkip], ctx({ leaveDate: "2027-01-01" }));
-    expect(r.rows.map((x) => x.purchase.id)).toEqual(["p1", "p3"]);
-    expect(r.excludedCount).toBe(1);
+    expect(r.rows.map((x) => [x.purchase.id, x.afterLeave])).toEqual([["p2", true], ["p1", false], ["p3", false]]);
     expect(esppRows([{ ...offeringX, symbol: "NOPE" }], ctx()).rows[0]!.gain).toBeNull();
+  });
+  it("leaves flagged purchases out of upcoming events", () => {
+    expect(upcomingEvents([], [offeringX], ctx({ leaveDate: "2027-01-01" })).map((e) => e.key)).not.toContain("p:o1:p2");
+  });
+});
+
+describe("expectedPurchases", () => {
+  const f = { ...emptyEsppForm(), offeringDate: "2026-02-01", purchases: [{ id: "a", purchaseDate: "2026-08-01", purchaseFmv: "50", price: "", shares: "10", status: "confirmed" as const }] };
+  it("adds one per period, skipping existing and past dates, seeded from the latest purchase", () => {
+    const rows = expectedPurchases(f, { lengthMonths: 24, everyMonths: 6, today: "2026-12-04" }, () => "n");
+    expect(rows.map((r) => r.purchaseDate)).toEqual(["2027-02-01", "2027-08-01", "2028-02-01"]);
+    expect(rows[0]).toMatchObject({ purchaseFmv: "50", shares: "10", status: "forecast" });
+  });
+  it("returns nothing for bad input", () => {
+    expect(expectedPurchases({ ...f, offeringDate: "" }, { lengthMonths: 24, everyMonths: 6, today: "2026-12-04" })).toEqual([]);
+    expect(expectedPurchases(f, { lengthMonths: 3, everyMonths: 6, today: "2026-12-04" })).toEqual([]);
   });
 });
 

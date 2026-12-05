@@ -5,7 +5,9 @@
 
 A Wealthfolio addon that tracks RSU awards and ESPP purchases, and forecasts what vests next.
 
-<!-- screenshot: docs/screenshot-light.png (synthetic data only) -->
+<div align="center">
+  <img src="docs/wealthfolio-equity.png" alt="Example" width="75%">
+</div>
 
 - Overview: owned vs unvested shares (donut and breakdown), next vest, coming up, and a future-vesting chart.
 - Awards: vesting schedules per award, a month-grouped table, and a stepped chart of unvested shares or value.
@@ -15,7 +17,7 @@ A Wealthfolio addon that tracks RSU awards and ESPP purchases, and forecasts wha
 - Manual prices for symbols you do not hold, and a leave date that drops later events.
 - JSON export and import with a preview.
 
-**These are estimates for your own overview. They are not tax or financial advice and I make no claims on correctness.**
+**These are estimates for your own overview. They are not tax or financial advice.**
 
 ## Install
 

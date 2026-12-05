@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@wealthfolio/ui";
-import { esppQualifyingDate, isIsoDate, type EsppOffering, type VestStatus } from "equity-core";
+import { esppQualifyingDate, isIsoDate, type EsppOffering, type ISODate, type VestStatus } from "equity-core";
 import { fmtPrice } from "../format";
-import { computePurchasePrice, describeError, emptyEsppForm, formToOffering, newId, numText, offeringToForm, type EsppForm } from "../viewModel";
+import { computePurchasePrice, describeError, expectedPurchases, emptyEsppForm, formToOffering, newId, numText, offeringToForm, type EsppForm } from "../viewModel";
 import { ErrorList, Field, SelectField, SwitchField, submitOnEnter } from "./parts";
 
 const STATUS_OPTIONS: readonly { value: VestStatus; label: string }[] = [
@@ -12,7 +12,7 @@ const STATUS_OPTIONS: readonly { value: VestStatus; label: string }[] = [
 ];
 
 /** Add (offering = null) or edit an ESPP offering together with its purchases. */
-export function EsppDialog(p: { open: boolean; offering: EsppOffering | null; defaultLookback: boolean; onClose: () => void; onSave: (o: EsppOffering) => Promise<void> }) {
+export function EsppDialog(p: { open: boolean; offering: EsppOffering | null; defaultLookback: boolean; today: ISODate; onClose: () => void; onSave: (o: EsppOffering) => Promise<void> }) {
   return (
     <Dialog open={p.open} onOpenChange={(o) => !o && p.onClose()}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">{p.open ? <EsppFormBody {...p} /> : null}</DialogContent>
@@ -20,8 +20,16 @@ export function EsppDialog(p: { open: boolean; offering: EsppOffering | null; de
   );
 }
 
-function EsppFormBody({ offering, defaultLookback, onClose, onSave }: { offering: EsppOffering | null; defaultLookback: boolean; onClose: () => void; onSave: (o: EsppOffering) => Promise<void> }) {
+function EsppFormBody({ offering, defaultLookback, today, onClose, onSave }: { offering: EsppOffering | null; defaultLookback: boolean; today: ISODate; onClose: () => void; onSave: (o: EsppOffering) => Promise<void> }) {
   const [form, setForm] = useState<EsppForm>(() => (offering ? offeringToForm(offering) : emptyEsppForm(defaultLookback)));
+  const [length, setLength] = useState("24");
+  const [every, setEvery] = useState("6");
+  const [note, setNote] = useState("");
+  const generate = () => {
+    const rows = expectedPurchases(form, { lengthMonths: Number(length), everyMonths: Number(every), today });
+    setForm((f) => ({ ...f, purchases: [...f.purchases, ...rows].sort((a, b) => (a.purchaseDate < b.purchaseDate ? -1 : a.purchaseDate > b.purchaseDate ? 1 : 0)) }));
+    setNote(rows.length ? `Added ${rows.length} expected purchase${rows.length === 1 ? "" : "s"}. Check shares and FMV.` : "Nothing to add: set an offering date, and the period must fit the length.");
+  };
   const [errors, setErrors] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const patch = (x: Partial<EsppForm>) => setForm((f) => ({ ...f, ...x }));
@@ -95,6 +103,14 @@ function EsppFormBody({ offering, defaultLookback, onClose, onSave }: { offering
             </div>
           );
         })}
+        <div className="grid items-end gap-3 sm:grid-cols-3">
+          <Field label="Offering length (months)" type="number" value={length} onChange={setLength} />
+          <Field label="Purchase every (months)" type="number" value={every} onChange={setEvery} />
+          <Button type="button" variant="outline" onClick={generate}>
+            Generate expected purchases
+          </Button>
+        </div>
+        {note ? <p className="text-muted-foreground text-xs">{note}</p> : null}
         <Button
           type="button"
           variant="outline"

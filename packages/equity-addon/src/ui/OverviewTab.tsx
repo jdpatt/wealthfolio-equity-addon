@@ -60,7 +60,7 @@ export function OverviewTab({ data, pricing, today, sync }: TabProps) {
             </div>
           </div>
           {data.awards.length > 0 ? (
-            <FutureVesting rows={unvested.rows} today={today} excluded={unvested.excludedCount} leave={data.settings.leaveDate} />
+            <FutureVesting rows={unvested.rows} today={today} excluded={unvested.excludedCount} hidden={unvested.excludedRows} leave={data.settings.leaveDate} />
           ) : null}
         </>
       )}

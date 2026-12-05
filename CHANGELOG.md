@@ -4,6 +4,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+## [0.7.0] - 2026-12-04
+
+### Added
+- ESPP offering dialog: set the offering length and purchase period, then generate the expected purchases. Dates already listed and dates before today are skipped; shares and FMV start from your latest purchase.
+- Expected purchases dated after your leave date stay in the ESPP table with an "After leave date" badge. They remain out of upcoming events and owned totals.
+- Award dialog: an optional FMV basis, a note on what your plan's vest price is based on (for example, closing price on vest date). It shows under the award in the Awards table. It is for reference only and doesn't change any calculation.
+
+### Changed
+- ESPP table: the Expected badge sits on the purchase date line.
+
 ## [0.6.0] - 2026-12-03
 
 ### Added

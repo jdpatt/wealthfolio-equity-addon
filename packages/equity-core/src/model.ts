@@ -195,6 +195,8 @@ export interface Award {
   grantDate: ISODate;
   totalShares: number;
   notes: string;
+  /** Info only: what the vest FMV is based on (e.g. "closing price on vest date"). Not used in any calculation. */
+  fmvBasis?: string;
   /** Per-award override of Settings.withholding; a bucket left out uses the global one. */
   withholding?: Partial<WithholdingSplit>;
   vests: VestEvent[];

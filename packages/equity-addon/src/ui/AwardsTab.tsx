@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useState } from "react";
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Area, AreaChart, CartesianGrid, ReferenceArea, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import {
   AnimatedToggleGroup,
   Badge,
@@ -41,7 +41,7 @@ export function AwardsTab({ data, pricing, today, open, sync }: TabProps) {
 
   return (
     <div className="space-y-4">
-      <FutureVesting rows={view.rows} today={today} excluded={view.excludedCount} leave={leave} />
+      <FutureVesting rows={view.rows} today={today} excluded={view.excludedCount} hidden={view.excludedRows} leave={leave} />
       <VestedCard awards={data.awards} sync={sync} />
       <Card>
         <CardContent className="space-y-3 pt-6">
@@ -220,6 +220,7 @@ function AwardList({ awards, open }: { awards: readonly Award[]; open: Openers }
                 <TableCell>
                   {awardLabel(a)}
                   {a.notes ? <div className="text-muted-foreground text-xs">{a.notes}</div> : null}
+                  {a.fmvBasis ? <div className="text-muted-foreground text-xs">FMV basis: {a.fmvBasis}</div> : null}
                 </TableCell>
                 <TableCell>{a.symbol}</TableCell>
                 <TableCell>{fmtDate(a.grantDate)}</TableCell>
@@ -255,10 +256,12 @@ const axisDate = (n: number) => {
   return `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getUTCMonth()]} ${String(d.getUTCFullYear()).slice(2)}`;
 };
 
-export function FutureVesting({ rows, today, excluded, leave }: { rows: readonly UnvestedRow[]; today: string; excluded: number; leave: string | null }) {
+export function FutureVesting({ rows, today, excluded, hidden, leave }: { rows: readonly UnvestedRow[]; today: string; excluded: number; hidden: readonly UnvestedRow[]; leave: string | null }) {
   const [mode, setMode] = useState<Mode>("shares");
   const [range, setRange] = useState<ChartRange>("All");
-  const series = useMemo(() => cumulativeSeries(rows, range, today).map((p) => ({ ...p, t: dayNumber(p.date) })), [rows, range, today]);
+  const series = useMemo(() => cumulativeSeries(hidden.length ? [...rows, ...hidden] : rows, range, today).map((p) => ({ ...p, t: dayNumber(p.date) })), [rows, hidden, range, today]);
+  // Full schedule is drawn; vests after the leave date (not counted in the total) sit in a shaded region.
+  const shadeFrom = leave && excluded > 0 && series.length > 0 && dayNumber(leave) < series[series.length - 1]!.t ? Math.max(dayNumber(leave), series[0]!.t) : null;
   const totalShares = rows.reduce((a, r) => a + r.shares, 0);
   const totalValue = rows.some((r) => r.value == null) ? null : rows.reduce((a, r) => a + (r.value ?? 0), 0);
   const fmtY = (n: number) => (mode === "value" ? fmtCurrency0(n) : fmtShares(n));
@@ -282,7 +285,7 @@ export function FutureVesting({ rows, today, excluded, leave }: { rows: readonly
             <AnimatedToggleGroup<ChartRange> variant="default" size="sm" rounded="full" className="bg-muted/60 p-1" items={RANGE_ITEMS} value={range} onValueChange={setRange} aria-label="Chart range" />
           </div>
         </div>
-        {rows.length === 0 ? (
+        {rows.length === 0 && hidden.length === 0 ? (
           <Notice>No unvested awards to chart.</Notice>
         ) : (
           <div className="h-64 w-full" role="img" aria-label={`Cumulative unvested ${mode === "value" ? "market value" : "shares"} over the selected range`}>
@@ -311,6 +314,8 @@ export function FutureVesting({ rows, today, excluded, leave }: { rows: readonly
                     );
                   }}
                 />
+                {shadeFrom != null ? <ReferenceArea x1={shadeFrom} x2={series[series.length - 1]!.t} fill="var(--warning)" fillOpacity={0.18} stroke="none" ifOverflow="hidden" /> : null}
+                {shadeFrom != null ? <ReferenceLine x={shadeFrom} stroke="var(--warning)" strokeWidth={3} ifOverflow="hidden" label={{ value: "Leave date", position: "insideTopRight", fill: "var(--warning)", fontSize: 12 }} /> : null}
                 <Area type="stepAfter" dataKey={mode} stroke="var(--chart-1)" strokeWidth={2} fill="url(#equity-unvested-fill)" isAnimationActive={false} />
               </AreaChart>
             </ResponsiveContainer>

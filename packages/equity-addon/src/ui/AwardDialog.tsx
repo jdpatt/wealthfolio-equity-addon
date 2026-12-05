@@ -92,6 +92,13 @@ function AwardFormBody({ award, pricing, onClose, onSave }: { award: Award | nul
         <Field label="Award date" type="date" value={form.grantDate} onChange={(v) => patch({ grantDate: v })} />
         <Field label="Total shares" type="number" value={form.totalShares} onChange={(v) => patch({ totalShares: v })} />
         <Field label="Notes" value={form.notes} onChange={(v) => patch({ notes: v })} />
+        <Field
+          label="FMV basis (optional)"
+          value={form.fmvBasis}
+          onChange={(v) => patch({ fmvBasis: v })}
+          placeholder="Closing price on vest date"
+          hint="Info only: what your plan's vest price is based on"
+        />
       </div>
 
       <fieldset className="space-y-2">

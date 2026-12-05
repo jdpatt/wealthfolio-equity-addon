@@ -11,7 +11,7 @@ import type { Openers, TabProps } from "./types";
 const COLUMNS = 13;
 
 export function EsppTab({ data, pricing, open, sync }: TabProps) {
-  const { rows, excludedCount } = useMemo(() => esppRows(data.offerings, pricing), [data.offerings, pricing]);
+  const { rows } = useMemo(() => esppRows(data.offerings, pricing), [data.offerings, pricing]);
   // Offerings with nothing to list (no purchases yet, or all skipped/after leave date) still get a row,
   // so a freshly saved offering never vanishes and stays editable.
   const [hideSold, setHideSold] = useState(true);
@@ -38,11 +38,6 @@ export function EsppTab({ data, pricing, open, sync }: TabProps) {
     <Card>
       <CardContent className="space-y-3 pt-6">
         <CardHeading kicker="ESPP" title="Purchases" aside={soldCount > 0 ? <HideSoldToggle checked={hideSold} onChange={setHideSold} count={soldCount} /> : null} />
-        {excludedCount > 0 ? (
-          <p className="text-muted-foreground text-xs">
-            Excludes {excludedCount} expected purchase{excludedCount === 1 ? "" : "s"} after leave date.
-          </p>
-        ) : null}
         <p className="text-muted-foreground text-xs">
           Prices are per share. Subscription price is the price on the offering date; purchase FMV is the price on the purchase date; purchase price is what you
           paid after the discount (with lookback, off the lower of the two). Amount paid is purchase price × shares. Current value is for the shares still held; gain adds
@@ -77,12 +72,10 @@ export function EsppTab({ data, pricing, open, sync }: TabProps) {
               return (
               <TableRow key={r.key}>
                 <TableCell>
-                  {fmtDate(r.purchase.purchaseDate)}
-                  {r.purchase.status === "forecast" ? (
-                    <Badge variant="outline" className="ms-2">
-                      Expected
-                    </Badge>
-                  ) : null}
+                  <div className="flex items-center gap-2 whitespace-nowrap">
+                    {fmtDate(r.purchase.purchaseDate)}
+                    {r.purchase.status === "forecast" ? <Badge variant="outline">Expected</Badge> : null}
+                  </div>
                   <div className="text-muted-foreground text-xs">{r.offering.symbol}</div>
                 </TableCell>
                 <TableCell>{fmtDate(r.offering.offeringDate)}</TableCell>
@@ -103,6 +96,7 @@ export function EsppTab({ data, pricing, open, sync }: TabProps) {
                 <TableCell>{fmtDate(r.qualifyingDate)}</TableCell>
                 <TableCell>
                   <div className="flex flex-col items-start gap-1">
+                    {r.afterLeave ? <Badge variant="warning-subtle">After leave date</Badge> : null}
                     {!lot || lot.held > 0 ? <Badge variant={r.status.qualified ? "success-subtle" : "warning-subtle"}>{r.status.label}</Badge> : null}
                     {lot ? <LotStatus row={lot} sync={sync} /> : null}
                   </div>

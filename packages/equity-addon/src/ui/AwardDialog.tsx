@@ -9,8 +9,12 @@ import {
   emptyAwardForm,
   formToAward,
   generateSchedule,
+  VEST_FREQUENCIES,
+  describeSchedule,
   newId,
   parseNumber,
+  percentPerVest,
+  vestsForPercent,
   scheduleDifference,
   type AwardForm,
   type PricingCtx,
@@ -32,7 +36,7 @@ function AwardFormBody({ award, pricing, onClose, onSave }: { award: Award | nul
   const [form, setForm] = useState<AwardForm>(() => (award ? awardToForm(award) : emptyAwardForm()));
   const [errors, setErrors] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const [gen, setGen] = useState({ first: "", count: "8", months: "3" });
+  const [gen, setGen] = useState({ first: "", count: "16", pct: "6.25", months: "3" });
   const [genErr, setGenErr] = useState<string | null>(null);
   const patch = (x: Partial<AwardForm>) => setForm((f) => ({ ...f, ...x }));
   const diff = scheduleDifference(form);
@@ -47,6 +51,7 @@ function AwardFormBody({ award, pricing, onClose, onSave }: { award: Award | nul
       const months = parseNumber(gen.months);
       if (total == null || total <= 0) throw new RangeError("Enter the award's total shares first.");
       if (!gen.first) throw new RangeError("Enter the first vest date.");
+      if (!gen.count) throw new RangeError("Enter the number of vests, or a percent per vest that divides 100 evenly (6.25, 12.5, 25).");
       const prefix = form.id ?? newId("award");
       const rows = generateSchedule({ totalShares: total, firstVestDate: gen.first, count: count ?? 0, monthsBetween: months ?? 0, idPrefix: prefix });
       // Keep confirmed or skipped vests as they are; replace the rest with the generated schedule.
@@ -122,20 +127,28 @@ function AwardFormBody({ award, pricing, onClose, onSave }: { award: Award | nul
           <h3 id="schedule-helper" className="text-sm font-semibold">
             Schedule helper
           </h3>
-          <p className="text-muted-foreground text-xs">Splits the total evenly into whole shares; any remainder goes on the last vest.</p>
+          <p className="text-muted-foreground text-xs">
+            Splits the total evenly into whole shares; any remainder goes on the last vest. Enter the number of vests or the percent per vest; the other follows.
+          </p>
         </div>
         <div className="grid items-end gap-3 sm:grid-cols-4">
           <Field label="First vest date" type="date" value={gen.first} onChange={(v) => setGen({ ...gen, first: v })} />
-          <Field label="Number of vests" type="number" value={gen.count} onChange={(v) => setGen({ ...gen, count: v })} />
           <SelectField
-            label="Months between vests"
+            label="Frequency"
             value={gen.months}
-            options={[1, 2, 3, 4, 6, 12].map((m) => ({ value: String(m), label: String(m) }))}
+            options={VEST_FREQUENCIES.map((f) => ({ value: String(f.months), label: f.label }))}
             onChange={(v) => setGen({ ...gen, months: v })}
           />
+          <Field label="Number of vests" type="number" value={gen.count} onChange={(v) => setGen({ ...gen, count: v, pct: percentPerVest(v) })} />
+          <Field label="% per vest" type="number" value={gen.pct} onChange={(v) => setGen({ ...gen, pct: v, count: vestsForPercent(v) })} />
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
           <Button type="button" variant="outline" onClick={generate}>
             Generate vest rows
           </Button>
+          <span className="text-muted-foreground text-xs">
+            {describeSchedule(gen.count, Number(gen.months)) || (gen.pct ? "Percent per vest must divide 100 evenly (6.25, 12.5, 25)." : "")}
+          </span>
         </div>
         {genErr ? <Notice kind="warning">{genErr}</Notice> : null}
       </section>
@@ -145,16 +158,20 @@ function AwardFormBody({ award, pricing, onClose, onSave }: { award: Award | nul
           Vest events
         </h3>
         {form.rows.length === 0 ? <p className="text-muted-foreground text-sm">No vest rows yet. Generate a schedule or add rows by hand.</p> : null}
-        {form.rows.map((r, i) => (
-          <div key={r.id} className="grid items-end gap-3 sm:grid-cols-4">
-            <Field label={`Vest ${i + 1} date`} type="date" value={r.vestDate} onChange={(v) => setRow(i, { vestDate: v })} />
-            <Field label={`Vest ${i + 1} shares`} type="number" value={r.shares} onChange={(v) => setRow(i, { shares: v })} />
-            <span className="text-muted-foreground pb-2 text-xs">{statusOf(r.id)}</span>
-            <Button type="button" variant="ghost" onClick={() => patch({ rows: form.rows.filter((_, j) => j !== i) })} aria-label={`Remove vest ${i + 1}`}>
-              Remove
-            </Button>
+        {form.rows.length > 0 ? (
+          <div className="max-h-72 space-y-2 overflow-y-auto rounded-md border p-2" tabIndex={0} aria-label="Vest rows">
+            {form.rows.map((r, i) => (
+              <div key={r.id} className="grid items-end gap-3 sm:grid-cols-4">
+                <Field label={`Vest ${i + 1} date`} type="date" value={r.vestDate} onChange={(v) => setRow(i, { vestDate: v })} />
+                <Field label={`Vest ${i + 1} shares`} type="number" value={r.shares} onChange={(v) => setRow(i, { shares: v })} />
+                <span className="text-muted-foreground pb-2 text-xs">{statusOf(r.id)}</span>
+                <Button type="button" variant="ghost" onClick={() => patch({ rows: form.rows.filter((_, j) => j !== i) })} aria-label={`Remove vest ${i + 1}`}>
+                  Remove
+                </Button>
+              </div>
+            ))}
           </div>
-        ))}
+        ) : null}
         <Button type="button" variant="outline" size="sm" onClick={() => patch({ rows: [...form.rows, { id: `${form.id ?? "new"}-v${Date.now().toString(36)}${form.rows.length}`, vestDate: "", shares: "" }] })}>
           Add vest row
         </Button>

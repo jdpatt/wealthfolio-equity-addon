@@ -4,8 +4,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Added
-
 ## [0.7.0] - 2026-12-04
 
 ### Added
@@ -15,6 +13,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - ESPP table: the Expected badge sits on the purchase date line.
+- Award dialog schedule helper: pick a frequency (monthly, quarterly, every 6 months, yearly) and enter either the number of vests or the percent per vest; the other fills in (6.25% quarterly is 16 vests). A line shows the result, such as "16 quarterly vests over 4 years". The default is 16 quarterly vests. Every 2 and every 4 months are no longer offered.
+- Award dialog: vest events scroll in their own box, so a long schedule doesn't stretch the dialog.
 
 ## [0.6.0] - 2026-12-03
 

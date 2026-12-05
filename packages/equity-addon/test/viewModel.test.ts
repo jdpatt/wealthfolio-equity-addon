@@ -24,7 +24,10 @@ import {
   emptyEsppForm,
   formToAward,
   formToOffering,
+  describeSchedule,
   generateSchedule,
+  percentPerVest,
+  vestsForPercent,
   localToday,
   needsInput,
   offeringToForm,
@@ -71,6 +74,26 @@ describe("dates and numbers", () => {
     expect(parseNumber("")).toBeNull();
     expect(parseNumber("abc")).toBeNull();
     expect(parseNumber(3)).toBe(3);
+  });
+});
+
+describe("schedule helper count and percent", () => {
+  it("converts between number of vests and percent per vest", () => {
+    expect(vestsForPercent("6.25")).toBe("16");
+    expect(vestsForPercent("12.5")).toBe("8");
+    expect(vestsForPercent("7")).toBe("");
+    expect(vestsForPercent("0")).toBe("");
+    expect(percentPerVest("16")).toBe("6.25");
+    expect(percentPerVest("3")).toBe("33.3333");
+    expect(percentPerVest("2.5")).toBe("");
+  });
+
+  it("describes the schedule span", () => {
+    expect(describeSchedule("16", 3)).toBe("16 quarterly vests over 4 years");
+    expect(describeSchedule("8", 3)).toBe("8 quarterly vests over 2 years");
+    expect(describeSchedule("1", 12)).toBe("1 annual vest over 1 year");
+    expect(describeSchedule("5", 1)).toBe("5 monthly vests over 5 months");
+    expect(describeSchedule("", 3)).toBe("");
   });
 });
 

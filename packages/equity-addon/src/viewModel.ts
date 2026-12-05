@@ -115,6 +115,38 @@ export function generateSchedule(args: {
   return rows;
 }
 
+/** Vest frequencies offered by the schedule helper, in months between vests. */
+export const VEST_FREQUENCIES: readonly { months: number; label: string; adjective: string }[] = [
+  { months: 1, label: "Monthly", adjective: "monthly" },
+  { months: 3, label: "Quarterly", adjective: "quarterly" },
+  { months: 6, label: "Every 6 months", adjective: "semiannual" },
+  { months: 12, label: "Yearly", adjective: "annual" },
+];
+
+/** Percent of the award per vest for an even schedule of `count` vests (4 dp), or "" when count is not usable. */
+export function percentPerVest(count: string): string {
+  const n = parseNumber(count);
+  return n != null && Number.isInteger(n) && n >= 1 ? String(roundTo(100 / n, 4)) : "";
+}
+
+/** Number of vests for an even `pct` per vest (6.25 -> 16), or "" unless 100 / pct is a whole number. */
+export function vestsForPercent(pct: string): string {
+  const p = parseNumber(pct);
+  if (p == null || !(p > 0) || p > 100) return "";
+  const n = 100 / p;
+  return Math.abs(n - Math.round(n)) < 1e-6 ? String(Math.round(n)) : "";
+}
+
+/** "16 quarterly vests over 4 years": the span is first to last vest plus one period. */
+export function describeSchedule(count: string, months: number): string {
+  const n = parseNumber(count);
+  if (n == null || !Number.isInteger(n) || n < 1) return "";
+  const freq = VEST_FREQUENCIES.find((f) => f.months === months)?.adjective ?? `every-${months}-month`;
+  const span = n * months;
+  const spanText = span % 12 === 0 ? `${span / 12} year${span === 12 ? "" : "s"}` : `${span} months`;
+  return `${n} ${freq} vest${n === 1 ? "" : "s"} over ${spanText}`;
+}
+
 // ------------------------------------------------------------------ pricing context
 export interface PricingCtx {
   today: ISODate;

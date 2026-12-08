@@ -16,6 +16,7 @@ import {
   groupByMonth,
   nextVest,
   upcomingEvents,
+  eventTimeline,
   unvestedRows,
   vestRow,
   computePurchasePrice,
@@ -396,6 +397,36 @@ describe("upcomingEvents", () => {
   it("applies the limit and the leave date", () => {
     expect(upcomingEvents([awardA, awardB], [offeringX], ctx(), 2)).toHaveLength(2);
     expect(upcomingEvents([awardA, awardB], [offeringX], ctx({ leaveDate: "2027-04-01" })).map((e) => e.kind)).toEqual(["vest", "qualifies"]);
+  });
+});
+
+describe("eventTimeline", () => {
+  it("lays out marks and wash windows from 30 days back to six months ahead", () => {
+    const t = eventTimeline([awardA, awardB], [offeringX], ctx());
+    expect([t.start, t.end]).toEqual(["2026-11-02", "2027-06-02"]);
+    const [lane] = t.lanes;
+    expect(t.lanes).toHaveLength(1);
+    // Same-day vests of two awards merge; the 2026-11-01 vest is before the range.
+    expect(lane!.marks.map((m) => [m.date, m.kind, m.shares])).toEqual([
+      ["2026-11-02", "qualifies", 5],
+      ["2027-03-01", "vest", 130],
+      ["2027-03-15", "vest", 50],
+      ["2027-04-30", "purchase", 12],
+      ["2027-05-01", "qualifies", 10],
+    ]);
+    // 2026-11-01 vest window ends yesterday; the spring vests and purchase join into one.
+    expect(lane!.wash.map((w) => [w.from, w.to])).toEqual([
+      ["2026-11-02", "2026-12-01"],
+      ["2027-01-30", "2027-05-30"],
+    ]);
+    expect(lane!.washNow).toBeNull();
+    expect(lane!.washNext).toMatchObject({ from: "2027-01-30" });
+  });
+  it("reports the window today is in and applies the leave date", () => {
+    const t = eventTimeline([awardA, awardB], [offeringX], { ...ctx({ leaveDate: "2027-03-10" }), today: "2026-11-20" });
+    expect(t.lanes[0]!.washNow).toMatchObject({ from: "2026-10-02", to: "2026-12-01" });
+    expect(t.lanes[0]!.marks.map((m) => m.kind)).toEqual(["vest", "qualifies", "vest", "qualifies"]);
+    expect(t.lanes[0]!.wash.at(-1)).toMatchObject({ from: "2027-01-30", to: "2027-03-31" });
   });
 });
 

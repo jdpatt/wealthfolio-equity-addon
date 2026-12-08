@@ -93,6 +93,8 @@ describe("tab render smoke", () => {
     expect(out).toContain("Next vest");
     expect(out).toContain("Award ID A-1001");
     expect(out).toContain("Coming up");
+    expect(out).toContain("Timeline");
+    expect(out).toMatch(/wash window/i);
     expect(out).toContain("after leave date"); // the fixture sets a leave date and has later vests
     expect(out).not.toContain("What-if");
   });

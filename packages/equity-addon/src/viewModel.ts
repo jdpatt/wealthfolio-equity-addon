@@ -36,6 +36,9 @@ import {
   withholdingTotalPct,
   type VestEvent,
   type VestStatus,
+  washWindows,
+  WASH_SALE_DAYS,
+  type WashWindow,
 } from "equity-core";
 import { manualFor, priceFor, type PriceMap } from "./prices";
 
@@ -503,6 +506,74 @@ export function upcomingEvents(awards: readonly Award[], offerings: readonly Esp
   }
   events.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.key < b.key ? -1 : 1));
   return events.slice(0, limit).map((e) => ({ ...e, daysAway: daysBetween(ctx.today, e.date) }));
+}
+
+export interface TimelineMark {
+  key: string;
+  kind: UpcomingKind;
+  date: ISODate;
+  symbol: string;
+  /** Shares on that date, summed for the symbol and kind. */
+  shares: number;
+}
+
+export interface TimelineLane {
+  symbol: string;
+  marks: TimelineMark[];
+  /** Wash-sale windows, clipped to the range. */
+  wash: WashWindow[];
+  /** The window today falls in, unclipped (so its real end shows). */
+  washNow: WashWindow | null;
+  /** The next window starting after today, if any. */
+  washNext: WashWindow | null;
+}
+
+export interface EventTimeline {
+  start: ISODate;
+  end: ISODate;
+  lanes: TimelineLane[];
+}
+
+/**
+ * Dated events and wash-sale windows from WASH_SALE_DAYS before today to `months` ahead, one lane per symbol
+ * (leave date applied). Marks: vests and purchases (received or expected, not skipped) and qualifying dates of
+ * received ESPP purchases.
+ */
+export function eventTimeline(awards: readonly Award[], offerings: readonly EsppOffering[], ctx: PricingCtx, months = 6): EventTimeline {
+  const start = addDays(ctx.today, -WASH_SALE_DAYS);
+  const end = addMonths(ctx.today, months);
+  const leave = ctx.settings.leaveDate;
+  const afterLeave = (d: ISODate) => !!leave && d > leave;
+  const marks = new Map<string, TimelineMark>();
+  const add = (kind: UpcomingKind, date: ISODate, symbol: string, shares: number) => {
+    if (date < start || date > end) return;
+    const key = `${symbol}:${kind}:${date}`;
+    const cur = marks.get(key);
+    if (cur) cur.shares = roundTo(cur.shares + shares, 4);
+    else marks.set(key, { key, kind, date, symbol, shares });
+  };
+  for (const a of awards) for (const v of a.vests) if (v.status !== "skipped" && !afterLeave(v.vestDate)) add("vest", v.vestDate, a.symbol, v.actualShares ?? v.shares);
+  for (const o of offerings)
+    for (const p of o.purchases) {
+      if (p.status === "skipped" || afterLeave(p.purchaseDate)) continue;
+      add("purchase", p.purchaseDate, o.symbol, p.shares);
+      if (p.status !== "forecast") add("qualifies", p.qualifyingDate, o.symbol, p.shares);
+    }
+  const windows = washWindows({ awards, offerings }, leave);
+  const symbols = [...new Set([...awards.map((a) => a.symbol), ...offerings.map((o) => o.symbol)])].sort();
+  const lanes = symbols
+    .map((symbol): TimelineLane => {
+      const mine = windows.filter((w) => w.symbol === symbol);
+      return {
+        symbol,
+        marks: [...marks.values()].filter((m) => m.symbol === symbol).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.key < b.key ? -1 : 1)),
+        wash: mine.filter((w) => w.to >= start && w.from <= end).map((w) => ({ symbol, from: w.from < start ? start : w.from, to: w.to > end ? end : w.to })),
+        washNow: mine.find((w) => w.from <= ctx.today && w.to >= ctx.today) ?? null,
+        washNext: mine.find((w) => w.from > ctx.today) ?? null,
+      };
+    })
+    .filter((l) => l.marks.length > 0 || l.wash.length > 0);
+  return { start, end, lanes };
 }
 
 // ------------------------------------------------------------------ awards: vesting table and chart

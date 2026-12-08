@@ -4,12 +4,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Settings > Data: Tax snapshot. Generates JSON of one year's RSU vests and ESPP sales for a tax tool: recorded vests with income and tax withheld by bucket, vests still to come with shares, an estimated price and the withholding election, and ESPP sales with the ordinary income each recognizes (qualifying or not). Vests after the leave date are left out. Copy it into the tax tool before each estimated payment.
+- ESPP and Awards tables: each lot's menu has Go to for its linked transactions and mapped sales, opening Wealthfolio's activity list on that one transaction.
+- Overview: a ticker's price badge opens its Wealthfolio holding page, with the price chart, when the price comes from Wealthfolio quotes. Manual prices stay plain.
+
 ## [0.7.0] - 2026-12-04
 
 ### Added
 - ESPP offering dialog: set the offering length and purchase period, then generate the expected purchases. Dates already listed and dates before today are skipped; shares and FMV start from your latest purchase.
 - Expected purchases dated after your leave date stay in the ESPP table with an "After leave date" badge. They remain out of upcoming events and owned totals.
 - Award dialog: an optional FMV basis, a note on what your plan's vest price is based on (for example, closing price on vest date). It shows under the award in the Awards table. It is for reference only and doesn't change any calculation.
+- Add a wash timeline view to show potential wash sale windows and how they relate to vests.
 
 ### Changed
 - ESPP table: the Expected badge sits on the purchase date line.

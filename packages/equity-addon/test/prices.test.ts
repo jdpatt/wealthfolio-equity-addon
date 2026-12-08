@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_SETTINGS, type PriceCache } from "equity-core";
 import {
+  holdingRoute,
   fetchRawPrices,
   findInstrumentIds,
   loadPrices,
@@ -197,5 +198,20 @@ describe("loadPrices", () => {
     const raw = await fetchRawPrices(w.d, ["ACME"]);
     expect(resolveSymbolPrice(raw.ACME!, 50).source).toBe("manual");
     expect(resolveSymbolPrice(raw.ACME!, null).source).toBe("cache");
+  });
+});
+
+describe("holdingRoute", () => {
+  const sp = (source: "quote" | "cache" | "manual" | "none", assetId: string | null) =>
+    ({ symbol: "ACME", assetId, quotes: [], source, current: { price: 1, source: "quote", asOf: null }, notice: null }) as never;
+  it("links a quoted or cached price to its holding page", () => {
+    expect(holdingRoute(sp("quote", "asset 1"))).toBe("/holdings/asset%201");
+    expect(holdingRoute(sp("cache", "a1"))).toBe("/holdings/a1");
+  });
+  it("has no page for a manual price, no price or an unknown asset", () => {
+    expect(holdingRoute(sp("manual", "a1"))).toBeNull();
+    expect(holdingRoute(sp("none", "a1"))).toBeNull();
+    expect(holdingRoute(sp("quote", null))).toBeNull();
+    expect(holdingRoute(undefined)).toBeNull();
   });
 });

@@ -8,3 +8,4 @@ export * from "./vestScan.js";
 export * from "./storage.js";
 export * from "./lots.js";
 export * from "./splits.js";
+export * from "./taxSnapshot.js";

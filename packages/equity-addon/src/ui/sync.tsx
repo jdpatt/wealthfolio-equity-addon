@@ -337,6 +337,12 @@ export function useSync(p: {
     });
 
   const byId = new Map((activities ?? []).map((a) => [a.id, a]));
+  /**
+   * Opens Wealthfolio's activity list pinned to one transaction. `tab=investments` is needed: without it the page
+   * opens on the tab last used, and the Spending tab ignores the `activity` filter.
+   */
+  const goToActivity = (id: string) =>
+    runtime.navigate(`/activities?tab=investments&activity=${encodeURIComponent(id)}`).catch((e) => setMsg({ kind: "error", text: `Could not open the transaction: ${describeError(e)}` }));
   const lotActions = (lot: Lot): MenuAction[] => {
     const sold = new Map<string, { date: ISODate; moved: boolean }>();
     const byHand: SaleEvent[] = [];
@@ -357,6 +363,14 @@ export function useSync(p: {
         return award && vest ? [{ label: "Edit recorded vest...", onClick: () => setRecord({ award, vest }) }] : [];
       })(),
       ...(activities ? [{ label: "Link to a Wealthfolio activity...", icon: Icons.Link, onClick: () => setLinkTarget(targetOfLot(lot)) }] : []),
+      ...lot.activityIds.map((id) => {
+        const a = byId.get(id);
+        return { label: `Go to ${a ? describeActivity(a) : "linked transaction"}`, icon: Icons.ExternalLink, onClick: () => void goToActivity(id) };
+      }),
+      ...[...sold].map(([id, { date, moved }]) => {
+        const a = byId.get(id);
+        return { label: `Go to ${a ? describeActivity(a) : `the ${fmtDate(date)} ${moved ? "transfer out" : "sale"}`}`, icon: Icons.ExternalLink, onClick: () => void goToActivity(id) };
+      }),
       ...lot.activityIds.map((id) => {
         const a = byId.get(id);
         return {

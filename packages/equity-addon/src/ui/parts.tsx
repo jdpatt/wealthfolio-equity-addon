@@ -110,8 +110,10 @@ export function SelectField<T extends string>(p: {
   hint?: string;
 }) {
   const id = useId();
+  // Not space-y: Base UI renders a hidden input after the trigger, so space-y would give the trigger a bottom
+  // margin and lift it out of line with Inputs in an items-end row. Gap skips the out-of-flow input.
   return (
-    <div className={`space-y-1.5 ${p.className ?? ""}`}>
+    <div className={`flex flex-col gap-1.5 ${p.className ?? ""}`}>
       <Label htmlFor={id}>{p.label}</Label>
       <Select value={p.value} items={[...p.options]} onValueChange={(v) => p.onChange(v as T)}>
         <SelectTrigger id={id} aria-label={p.label} aria-describedby={p.hint ? `${id}-hint` : undefined} className="w-full">

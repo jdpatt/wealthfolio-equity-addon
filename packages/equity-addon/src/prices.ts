@@ -235,6 +235,15 @@ export async function loadPrices(deps: PriceDeps, symbols: readonly string[], ma
 /** Lookup helper tolerant of symbol case. */
 export const priceFor = (prices: PriceMap, symbol: string): SymbolPrice | undefined => prices[normSymbol(symbol)];
 
+/**
+ * Wealthfolio's holding page for a symbol, whose chart shows its price history: only when the price comes from
+ * Wealthfolio quotes (live or cached) for a known asset. A manual price or no price has no page.
+ */
+export function holdingRoute(sp: SymbolPrice | undefined): string | null {
+  if (!sp?.assetId || (sp.source !== "quote" && sp.source !== "cache")) return null;
+  return `/holdings/${encodeURIComponent(sp.assetId)}`;
+}
+
 /** Manual price for a symbol (case-insensitive key match), or null. */
 export function manualFor(manual: Record<string, number>, symbol: string): number | null {
   const s = normSymbol(symbol);

@@ -23,11 +23,11 @@ import {
   TabsList,
   TabsTrigger,
 } from "@wealthfolio/ui";
-import { applyAllocation, applySplit, attachActivity, coverSales, detachActivity, setCoverActivity, setNotTracked, toActivityBasis, yearOf, DEFAULT_SETTINGS, type ActivityPlanRow, type Award, type EsppOffering, type Settings, type StockSplit, wealthfolioTickers } from "equity-core";
+import { applyAllocation, applySplit, attachActivity, buildTaxSnapshot, coverSales, detachActivity, setCoverActivity, setNotTracked, toActivityBasis, yearOf, DEFAULT_SETTINGS, type ActivityPlanRow, type Award, type EsppOffering, type Settings, type StockSplit, wealthfolioTickers } from "equity-core";
 import { logDeliveries } from "../activities";
 import { collectSymbols, type Runtime } from "../runtime";
 import type { PriceMap } from "../prices";
-import { awardLabel, describeError, needsInput, type PricingCtx } from "../viewModel";
+import { awardLabel, describeError, fmvFor, needsInput, type PricingCtx } from "../viewModel";
 import { AwardDialog } from "./AwardDialog";
 import { AwardsTab } from "./AwardsTab";
 import { EsppDialog } from "./EsppDialog";
@@ -272,6 +272,14 @@ export function App({ runtime }: { runtime: Runtime }) {
   };
 
   const pricing: PricingCtx | null = useMemo(() => (data ? { today, prices, settings: data.settings } : null), [data, prices, today]);
+  const taxSnapshot = useMemo(
+    () =>
+      data && pricing
+        ? (year: number) =>
+            JSON.stringify(buildTaxSnapshot({ awards: data.awards, offerings: data.offerings, sales: data.sales, settings: data.settings, year, today, priceOn: (symbol, date) => fmvFor(symbol, date, pricing).fmv }), null, 2)
+        : null,
+    [data, pricing, today],
+  );
   const openSettings = useCallback(() => setSettingsOpen(true), []);
   const sync = useSync({ data, pricing, today, actions, runtime, openSettings });
   const notices = data ? Object.values(prices).filter((p) => p.notice) : [];
@@ -370,7 +378,7 @@ export function App({ runtime }: { runtime: Runtime }) {
       </PageContent>
 
       {/* Settings stays reachable when storage is unreadable, so a backup can be imported. */}
-      <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} settings={data?.settings ?? DEFAULT_SETTINGS} actions={actions} runtime={runtime}
+      <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} settings={data?.settings ?? DEFAULT_SETTINGS} actions={actions} runtime={runtime} taxSnapshot={taxSnapshot}
         symbols={data ? [...new Set([...data.awards.map((a) => a.symbol), ...data.offerings.map((o) => o.symbol)])].sort() : []}
         onApplySplit={(split) => {
           setSettingsOpen(false);

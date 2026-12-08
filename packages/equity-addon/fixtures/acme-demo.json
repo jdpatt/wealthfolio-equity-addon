@@ -128,14 +128,14 @@
       "id": "acme-g2",
       "awardNumber": "A-1002",
       "symbol": "ACME",
-      "grantDate": "2025-11-01",
+      "grantDate": "2025-09-15",
       "totalShares": 600,
       "withholding": { "federalPct": 30 },
       "notes": "SYNTHETIC demo grant, 30% federal override",
       "vests": [
         {
           "id": "acme-g2-v1",
-          "vestDate": "2026-11-01",
+          "vestDate": "2026-09-15",
           "shares": 100,
           "status": "forecast",
           "estFmv": 45,
@@ -145,7 +145,7 @@
         },
         {
           "id": "acme-g2-v2",
-          "vestDate": "2027-02-01",
+          "vestDate": "2026-12-15",
           "shares": 100,
           "status": "forecast",
           "estFmv": 45,
@@ -155,7 +155,7 @@
         },
         {
           "id": "acme-g2-v3",
-          "vestDate": "2027-05-01",
+          "vestDate": "2027-03-15",
           "shares": 100,
           "status": "forecast",
           "estFmv": 45,
@@ -165,7 +165,7 @@
         },
         {
           "id": "acme-g2-v4",
-          "vestDate": "2027-08-01",
+          "vestDate": "2027-06-15",
           "shares": 100,
           "status": "forecast",
           "estFmv": 45,
@@ -175,7 +175,7 @@
         },
         {
           "id": "acme-g2-v5",
-          "vestDate": "2027-11-01",
+          "vestDate": "2027-09-15",
           "shares": 100,
           "status": "forecast",
           "estFmv": 45,
@@ -185,7 +185,7 @@
         },
         {
           "id": "acme-g2-v6",
-          "vestDate": "2028-02-01",
+          "vestDate": "2027-12-15",
           "shares": 100,
           "status": "forecast",
           "estFmv": 45,
@@ -200,39 +200,49 @@
     {
       "id": "acme-o1",
       "symbol": "ACME",
-      "offeringDate": "2025-05-01",
+      "offeringDate": "2025-06-01",
       "offeringFmv": 30,
       "discountPct": 15,
       "lookback": true,
       "purchases": [
         {
           "id": "acme-o1-p1",
-          "purchaseDate": "2025-10-31",
+          "purchaseDate": "2025-11-30",
           "purchaseFmv": 36,
           "price": 25.5,
           "shares": 40,
           "totalPaid": 1020,
-          "qualifyingDate": "2027-05-01",
+          "qualifyingDate": "2027-06-01",
           "status": "confirmed"
         },
         {
           "id": "acme-o1-p2",
-          "purchaseDate": "2026-04-30",
+          "purchaseDate": "2026-05-31",
           "purchaseFmv": 40,
           "price": 25.5,
           "shares": 40,
           "totalPaid": 1020,
-          "qualifyingDate": "2027-05-01",
+          "qualifyingDate": "2027-06-01",
           "status": "confirmed"
         },
         {
           "id": "acme-o1-p3",
-          "purchaseDate": "2027-04-30",
+          "purchaseDate": "2026-11-30",
+          "purchaseFmv": 44,
+          "price": 25.5,
+          "shares": 40,
+          "totalPaid": 1020,
+          "qualifyingDate": "2027-11-30",
+          "status": "confirmed"
+        },
+        {
+          "id": "acme-o1-p4",
+          "purchaseDate": "2027-05-31",
           "purchaseFmv": 45,
           "price": 25.5,
           "shares": 40,
           "totalPaid": 1020,
-          "qualifyingDate": "2028-04-30",
+          "qualifyingDate": "2028-05-31",
           "status": "forecast"
         }
       ]

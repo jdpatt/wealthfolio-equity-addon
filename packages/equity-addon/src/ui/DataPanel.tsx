@@ -6,10 +6,12 @@ import { copyText, Notice, type NoticeKind, SelectField } from "./parts";
 import type { Actions } from "./types";
 
 type Mode = "replace" | "merge";
+/** Builds the tax snapshot JSON for a year; null when the records could not be loaded. */
+export type TaxSnapshotFn = ((year: number) => string) | null;
 type Msg = { kind: NoticeKind; text: string } | null;
 
-/** JSON export/copy, import with preview, repair index. Buttons are type="button": it lives inside the settings form. */
-export function DataPanel({ runtime, actions }: { runtime: Runtime; actions: Actions }) {
+/** Tax snapshot, JSON export/copy, import with preview, repair index. Buttons are type="button": it lives inside the settings form. */
+export function DataPanel({ runtime, actions, taxSnapshot }: { runtime: Runtime; actions: Actions; taxSnapshot: TaxSnapshotFn }) {
   const [exportText, setExportText] = useState("");
   const [exportMsg, setExportMsg] = useState<Msg>(null);
   const [importText, setImportText] = useState("");
@@ -19,6 +21,21 @@ export function DataPanel({ runtime, actions }: { runtime: Runtime; actions: Act
   const [importMsg, setImportMsg] = useState<Msg>(null);
   const [repairMsg, setRepairMsg] = useState<Msg>(null);
   const [busy, setBusy] = useState(false);
+  const thisYear = Number(runtime.today().slice(0, 4));
+  const [taxYear, setTaxYear] = useState(String(thisYear));
+  const [taxText, setTaxText] = useState("");
+  const [taxMsg, setTaxMsg] = useState<Msg>(null);
+
+  const doTaxSnapshot = () => {
+    if (!taxSnapshot) return;
+    try {
+      const text = taxSnapshot(Number(taxYear));
+      setTaxText(text);
+      setTaxMsg({ kind: "info", text: `Tax snapshot for ${taxYear} ready.` });
+    } catch (e) {
+      setTaxMsg({ kind: "error", text: describeError(e) });
+    }
+  };
 
   const doExport = async () => {
     try {
@@ -65,7 +82,48 @@ export function DataPanel({ runtime, actions }: { runtime: Runtime; actions: Act
 
   return (
     <div className="space-y-6">
-      <section className="space-y-3" aria-labelledby="data-export">
+      <section className="space-y-3" aria-labelledby="data-tax">
+        <div>
+          <h3 id="data-tax" className="text-sm font-semibold">
+            Tax snapshot
+          </h3>
+          <p className="text-muted-foreground text-xs">
+            RSU vests and ESPP sales for one year, for a tax tool: recorded vests with income and tax withheld, the vests still to come with shares, an estimated price and your withholding election, and each ESPP sale with the ordinary income it recognizes. Vests after your leave date are left out; an ESPP sale counts once it is mapped to its purchase.
+            Generate it again before each estimated tax payment, since the estimates use today's price.
+          </p>
+        </div>
+        {taxSnapshot ? (
+          <>
+            <div className="flex flex-wrap items-end gap-2">
+              <SelectField
+                label="Tax year"
+                value={taxYear}
+                options={[thisYear, thisYear + 1].map((y) => ({ value: String(y), label: String(y) }))}
+                onChange={(v) => {
+                  setTaxYear(v);
+                  setTaxText("");
+                  setTaxMsg(null);
+                }}
+              />
+              <Button type="button" onClick={doTaxSnapshot}>
+                Generate snapshot
+              </Button>
+              <Button type="button" variant="outline" disabled={!taxText} onClick={() => void copyText(taxText).then((t) => setTaxMsg({ kind: "info", text: t }))}>
+                Copy
+              </Button>
+            </div>
+            {taxMsg ? <Notice kind={taxMsg.kind}>{taxMsg.text}</Notice> : null}
+            <div className="space-y-1.5">
+              <Label htmlFor="equity-tax-json">Tax snapshot JSON</Label>
+              <Textarea id="equity-tax-json" readOnly rows={6} className="font-mono text-xs" value={taxText} />
+            </div>
+          </>
+        ) : (
+          <Notice kind="info">Available once your records load.</Notice>
+        )}
+      </section>
+
+      <section className="border-t pt-5 space-y-3" aria-labelledby="data-export">
         <div>
           <h3 id="data-export" className="text-sm font-semibold">
             Export
@@ -164,7 +222,7 @@ export function DataPanel({ runtime, actions }: { runtime: Runtime; actions: Act
         {importMsg ? <Notice kind={importMsg.kind}>{importMsg.text}</Notice> : null}
       </section>
 
-      <section className="space-y-3" aria-labelledby="data-repair">
+      <section className="border-t pt-5 space-y-3" aria-labelledby="data-repair">
         <div>
           <h3 id="data-repair" className="text-sm font-semibold">
             Repair

@@ -31,6 +31,7 @@ import {
   skipVest,
   withLotNote,
   washSales,
+  washWindows,
   type AccountActivity,
   type SaleEvent,
   type Award,
@@ -548,5 +549,22 @@ describe("washSales", () => {
   });
   it("counts an ESPP purchase", () => {
     expect(flags([sale("s1", "a2", "2026-12-20", 45)]).get("s1")).toMatchObject({ acquired: "2026-12-31", by: "purchase", expected: true });
+  });
+});
+
+describe("washWindows", () => {
+  it("covers 30 days each side of each vest or purchase, merged, skipping skipped vests", () => {
+    expect(washWindows({ awards: AWARDS, offerings: OFFERINGS }).map((w) => [w.from, w.to])).toEqual([
+      ["2024-05-31", "2024-07-30"],
+      ["2025-02-13", "2025-04-14"],
+      ["2025-05-16", "2025-07-15"], // a2 and b1 on the same day; b2 (skipped) adds nothing
+      ["2026-08-16", "2026-10-15"],
+      ["2026-12-01", "2027-01-30"],
+    ]);
+  });
+  it("merges overlapping windows and drops acquisitions after the leave date", () => {
+    const near: Award[] = [{ ...AWARDS[1]!, vests: [vest("n1", "2025-07-10", 10, 50, 3)] }];
+    expect(washWindows({ awards: [...AWARDS, ...near], offerings: [] })[1]).toEqual({ symbol: "ACME", from: "2025-05-16", to: "2025-08-09" });
+    expect(washWindows({ awards: AWARDS, offerings: OFFERINGS }, "2026-08-31").map((w) => w.to)).toEqual(["2024-07-30", "2025-04-14", "2025-07-15"]);
   });
 });

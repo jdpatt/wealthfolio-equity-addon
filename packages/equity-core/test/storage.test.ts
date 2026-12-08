@@ -47,22 +47,44 @@ describe("repository basics", () => {
     await repo.importAll({ ...(await repo.exportAll()), settings: legacy as never });
     expect(JSON.parse((await kv.get(Keys.settings))!)).toEqual(SETTINGS);
   });
-  it("migrates schema 1 withholding: the single election moves to federal, keeping the total", async () => {
+  it("migrates schema 1 withholding: the single election moves to income tax, keeping the total", async () => {
     const { kv, repo } = repoOf();
     const { withholding: _w, ...rest } = SETTINGS;
     await kv.set(Keys.settings, JSON.stringify({ ...rest, withholdElectionPct: 34.5 }));
-    expect((await repo.getSettings()).withholding).toEqual({ federalPct: 34.5, statePct: 0, otherPct: 0 });
+    expect((await repo.getSettings()).withholding).toEqual({ incomeTaxPct: 34.5, regionalTaxPct: 0, socialPct: 0 });
     expect("withholdElectionPct" in (await repo.getSettings())).toBe(false);
     await kv.set(Keys.award("a"), JSON.stringify({ ...award("a"), withholdElectionPct: 30 }));
     await kv.set(Keys.index, JSON.stringify({ schemaVersion: 1, awardIds: ["a"], offeringIds: [], saleChunks: {}, modified: {} }));
-    expect(await repo.getAward("a")).toEqual({ ...award("a"), withholding: { federalPct: 30, statePct: 0, otherPct: 0 } });
+    expect(await repo.getAward("a")).toEqual({ ...award("a"), withholding: { incomeTaxPct: 30, regionalTaxPct: 0, socialPct: 0 } });
     // A schema 1 export imports the same way.
     await repo.importAll({ ...(await repo.exportAll()), schemaVersion: 1, awards: [{ ...award("b"), withholdElectionPct: 25 } as Award] });
-    expect(JSON.parse((await kv.get(Keys.award("b")))!)).toEqual({ ...award("b"), withholding: { federalPct: 25, statePct: 0, otherPct: 0 } });
+    expect(JSON.parse((await kv.get(Keys.award("b")))!)).toEqual({ ...award("b"), withholding: { incomeTaxPct: 25, regionalTaxPct: 0, socialPct: 0 } });
+  });
+  it("migrates schema 2 withholding buckets to the schema 3 names, in settings, award overrides and recorded vests", async () => {
+    const { kv, repo } = repoOf();
+    const { withholding: _w, ...rest } = SETTINGS;
+    await kv.set(Keys.settings, JSON.stringify({ ...rest, withholding: { federalPct: 22, statePct: 5, otherPct: 7.65 } }));
+    expect((await repo.getSettings()).withholding).toEqual({ incomeTaxPct: 22, regionalTaxPct: 5, socialPct: 7.65 });
+    const a = { ...AWARDS[0]!, id: "a" };
+    const v2 = { ...a, withholding: { statePct: 4 }, vests: a.vests.map((v, i) => (i === 0 ? { ...v, withholding: { federalPct: 20, statePct: 3, otherPct: 1 } } : v)) };
+    await kv.set(Keys.award("a"), JSON.stringify(v2));
+    await kv.set(Keys.index, JSON.stringify({ schemaVersion: 2, awardIds: ["a"], offeringIds: [], saleChunks: {}, modified: {} }));
+    const got = (await repo.getAward("a"))!;
+    expect(got.withholding).toEqual({ regionalTaxPct: 4 });
+    expect(got.vests[0]!.withholding).toEqual({ incomeTaxPct: 20, regionalTaxPct: 3, socialPct: 1 });
+    expect(got.vests.slice(1)).toEqual(a.vests.slice(1));
+    // A schema 2 export imports the same way.
+    await repo.importAll({ ...(await repo.exportAll()), schemaVersion: 2, awards: [{ ...award("b"), withholding: { otherPct: 2 } } as never] });
+    expect(JSON.parse((await kv.get(Keys.award("b")))!).withholding).toEqual({ socialPct: 2 });
+  });
+  it("keeps unknown tax rules and non-string labels out of settings", async () => {
+    const { kv, repo } = repoOf();
+    await kv.set(Keys.settings, JSON.stringify({ ...SETTINGS, taxRules: "uk", withholdingLabels: { incomeTax: "PAYE", social: 3 }, manualCurrencies: ["EUR"] }));
+    expect(await repo.getSettings()).toMatchObject({ taxRules: "us", withholdingLabels: { incomeTax: "PAYE" }, manualCurrencies: {} });
   });
   it("round-trips settings, awards, offerings and writes the index last", async () => {
     const { kv, repo } = repoOf();
-    expect(await repo.getSettings()).toMatchObject({ withholding: { federalPct: 22, statePct: 0, otherPct: 0 } }); // defaults
+    expect(await repo.getSettings()).toMatchObject({ withholding: { incomeTaxPct: 22, regionalTaxPct: 0, socialPct: 0 } }); // defaults
     await repo.saveSettings(SETTINGS);
     for (const a of AWARDS) await repo.saveAward(a);
     for (const o of OFFERINGS) await repo.saveOffering(o);

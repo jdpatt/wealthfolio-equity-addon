@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@wealthfolio/ui";
 import { esppQualifyingDate, isIsoDate, type EsppOffering, type ISODate, type VestStatus } from "equity-core";
-import { fmtPrice } from "../format";
+import { fmtDate, fmtPrice } from "../format";
 import { computePurchasePrice, describeError, expectedPurchases, emptyEsppForm, formToOffering, newId, numText, offeringToForm, type EsppForm } from "../viewModel";
 import { ErrorList, Field, SelectField, SwitchField, submitOnEnter } from "./parts";
 
@@ -12,7 +12,7 @@ const STATUS_OPTIONS: readonly { value: VestStatus; label: string }[] = [
 ];
 
 /** Add (offering = null) or edit an ESPP offering together with its purchases. */
-export function EsppDialog(p: { open: boolean; offering: EsppOffering | null; defaultLookback: boolean; today: ISODate; onClose: () => void; onSave: (o: EsppOffering) => Promise<void> }) {
+export function EsppDialog(p: { open: boolean; offering: EsppOffering | null; defaultLookback: boolean; usRules: boolean; today: ISODate; onClose: () => void; onSave: (o: EsppOffering) => Promise<void> }) {
   return (
     <Dialog open={p.open} onOpenChange={(o) => !o && p.onClose()}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">{p.open ? <EsppFormBody {...p} /> : null}</DialogContent>
@@ -20,7 +20,7 @@ export function EsppDialog(p: { open: boolean; offering: EsppOffering | null; de
   );
 }
 
-function EsppFormBody({ offering, defaultLookback, today, onClose, onSave }: { offering: EsppOffering | null; defaultLookback: boolean; today: ISODate; onClose: () => void; onSave: (o: EsppOffering) => Promise<void> }) {
+function EsppFormBody({ offering, defaultLookback, usRules, today, onClose, onSave }: { offering: EsppOffering | null; defaultLookback: boolean; usRules: boolean; today: ISODate; onClose: () => void; onSave: (o: EsppOffering) => Promise<void> }) {
   const [form, setForm] = useState<EsppForm>(() => (offering ? offeringToForm(offering) : emptyEsppForm(defaultLookback)));
   const [length, setLength] = useState("24");
   const [every, setEvery] = useState("6");
@@ -73,7 +73,7 @@ function EsppFormBody({ offering, defaultLookback, today, onClose, onSave }: { o
         {form.purchases.length === 0 ? <p className="text-muted-foreground text-sm">No purchases yet. Add one for each purchase date in the offering.</p> : null}
         {form.purchases.map((r, i) => {
           const auto = computePurchasePrice(form, r);
-          const q = isIsoDate(form.offeringDate) && isIsoDate(r.purchaseDate) ? esppQualifyingDate(form.offeringDate, r.purchaseDate) : null;
+          const q = usRules && isIsoDate(form.offeringDate) && isIsoDate(r.purchaseDate) ? esppQualifyingDate(form.offeringDate, r.purchaseDate) : null;
           return (
             <div key={r.id} className="space-y-3 rounded-lg border p-3">
               <div className="grid gap-3 sm:grid-cols-3">
@@ -90,7 +90,7 @@ function EsppFormBody({ offering, defaultLookback, today, onClose, onSave }: { o
                 <SelectField label={`Purchase ${i + 1} status`} value={r.status} options={STATUS_OPTIONS} onChange={(v) => setRow(i, { status: v })} className="sm:col-span-2" />
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-muted-foreground text-xs">Qualifying date: {q ?? "enter both dates"}</span>
+                <span className="text-muted-foreground text-xs">{usRules ? `Qualifying date: ${q ? fmtDate(q) : "enter both dates"}` : ""}</span>
                 <div className="flex gap-2">
                   <Button type="button" variant="outline" size="sm" onClick={() => auto != null && setRow(i, { price: numText(auto) })} disabled={auto == null}>
                     Use computed price

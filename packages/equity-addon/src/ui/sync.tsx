@@ -60,7 +60,7 @@ import { listActivities, toAccountActivity, writableAccounts, writeLotNote, type
 import { fmtCurrency, fmtDate, fmtPrice, fmtShares } from "../format";
 import { heldMismatches, holdingLabel, lotsView, splitDecision, splitLabel, todoItems, type DuePurchase, type LotsView, type SkippedItem, type TodoItem } from "../lotsView";
 import type { Runtime } from "../runtime";
-import { WITHHOLDING_BUCKETS, currentPriceFor, describeError, needsInput, parseNumber, parseWithholding, snoozeVest, vestRow, withholdingFor, withholdingText, type PricingCtx, type WithholdingText } from "../viewModel";
+import { currentPriceFor, describeError, needsInput, parseNumber, parseWithholding, snoozeVest, vestRow, withholdingFor, withholdingBuckets, withholdingText, type PricingCtx, type WithholdingText } from "../viewModel";
 import type { MenuAction } from "./menus";
 import { ErrorList, Field, Notice, SelectField, SwitchField, submitOnEnter } from "./parts";
 import type { Actions, Data } from "./types";
@@ -229,10 +229,10 @@ export function useSync(p: {
     );
   }, [host, splits, tickers]);
   const pricing = p.pricing;
-  const { linkWindowRsuDays: rsuWindow, linkWindowEsppDays: esppWindow, leaveDate, reconcileAck } = data.settings;
+  const { linkWindowRsuDays: rsuWindow, linkWindowEsppDays: esppWindow, leaveDate, reconcileAck, taxRules } = data.settings;
   const view = useMemo(
-    () => lotsView(data, activities, (s) => (pricing ? currentPriceFor(s, pricing) : null), today, { windows: { rsu: rsuWindow ?? 3, espp: esppWindow ?? 10 }, leaveDate, splits }),
-    [data, activities, pricing, today, rsuWindow, esppWindow, leaveDate, splits],
+    () => lotsView(data, activities, (s) => (pricing ? currentPriceFor(s, pricing) : null), today, { windows: { rsu: rsuWindow ?? 3, espp: esppWindow ?? 10 }, leaveDate, splits, taxRules }),
+    [data, activities, pricing, today, rsuWindow, esppWindow, leaveDate, splits, taxRules],
   );
   const todos = useMemo(
     () =>
@@ -835,7 +835,7 @@ function RecordVestBody(p: { award: Award; vest: VestEvent; pricing: PricingCtx;
     if (s != null && w != null && w > s) errs.push("Withheld shares cannot exceed actual shares.");
     const cp = cover && coverPrice.trim() ? parseNumber(coverPrice) : null;
     if (cover && coverPrice.trim() && (cp == null || cp <= 0)) errs.push("Sale price must be more than zero, or empty to use the FMV.");
-    const wh = parseWithholding(withholding, false);
+    const wh = parseWithholding(withholding, withholdingBuckets(p.pricing.settings), false);
     errs.push(...wh.errors);
     setErrors(errs);
     if (errs.length) return;
@@ -883,7 +883,7 @@ function RecordVestBody(p: { award: Award; vest: VestEvent; pricing: PricingCtx;
       <fieldset className="space-y-2">
         <legend className="text-sm font-semibold">Tax withheld (% of the vest value)</legend>
         <div className="grid gap-3 sm:grid-cols-3">
-          {WITHHOLDING_BUCKETS.map((b) => (
+          {withholdingBuckets(p.pricing.settings).map((b) => (
             <Field key={b.key} label={b.name} type="number" value={withholding[b.key]} onChange={(v) => setWithholding({ ...withholding, [b.key]: v })} hint={b.hint} />
           ))}
         </div>

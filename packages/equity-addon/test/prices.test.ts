@@ -78,6 +78,11 @@ describe("findInstrumentIds", () => {
     expect(ids.get("VTI")).toBe("uuid-vti");
     expect(failed).toBe(false);
   });
+  it("returns each holding's quote currency and instrument name", async () => {
+    const { d } = deps({ holdings: { a1: [{ instrument: { id: "uuid-vti", symbol: "VTI", name: "Vanguard Total Stock Market ETF" }, localCurrency: "usd" }] } });
+    const r = await findInstrumentIds(d, ["VTI"]);
+    expect([r.currencies.get("VTI"), r.names.get("VTI")]).toEqual(["USD", "Vanguard Total Stock Market ETF"]);
+  });
   it("ignores holdings without an instrument", async () => {
     const { d } = deps({ holdings: { a1: [{ instrument: null }, {}] } });
     expect((await findInstrumentIds(d, ["VTI"])).ids.size).toBe(0);

@@ -172,9 +172,9 @@ export function rsuRealizedForSales(
 /** Tax withheld by bucket on `value` of vest income: value x each bucket's percent, to the cent. */
 export function withholdingAmounts(value: number, split: WithholdingSplit): NonNullable<TaxEvent["withheldSplit"]> {
   return {
-    federal: roundMoney((value * split.federalPct) / 100),
-    state: roundMoney((value * split.statePct) / 100),
-    other: roundMoney((value * split.otherPct) / 100),
+    incomeTax: roundMoney((value * split.incomeTaxPct) / 100),
+    regionalTax: roundMoney((value * split.regionalTaxPct) / 100),
+    social: roundMoney((value * split.socialPct) / 100),
   };
 }
 

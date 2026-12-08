@@ -12,7 +12,7 @@ const load = (name: string) => (name.startsWith("acme") ? acme : vti);
 
 describe.each([
   ["acme-demo.json", "ACME", 3],
-  ["vti-demo.json", "VTI", 2],
+  ["vti-demo.json", "VTI", 4],
 ])("fixture %s", (file, symbol, awaiting) => {
   it("previews and imports through the repository, then prompts for the past vests", async () => {
     const text = load(file);

@@ -8,10 +8,13 @@ import { gainClass, lotGain, LotStatus } from "./sync";
 import { CardHeading, HideSoldToggle, isGone } from "./parts";
 import type { Openers, TabProps } from "./types";
 
-const COLUMNS = 13;
+/** Columns of the purchases table; the qualifying date column is shown under US tax rules only. */
+const columnCount = (us: boolean) => (us ? 13 : 12);
 
 export function EsppTab({ data, pricing, open, sync }: TabProps) {
   const { rows } = useMemo(() => esppRows(data.offerings, pricing), [data.offerings, pricing]);
+  const us = data.settings.taxRules === "us";
+  const columns = columnCount(us);
   // Offerings with nothing to list (no purchases yet, or all skipped/after leave date) still get a row,
   // so a freshly saved offering never vanishes and stays editable.
   const [hideSold, setHideSold] = useState(true);
@@ -56,7 +59,7 @@ export function EsppTab({ data, pricing, open, sync }: TabProps) {
               <TableHead className="text-end">Amount paid</TableHead>
               <TableHead className="text-end">Current value</TableHead>
               <TableHead className="text-end">Gain</TableHead>
-              <TableHead>Qualifying date</TableHead>
+              {us ? <TableHead>Qualifying date</TableHead> : null}
               <TableHead>Status</TableHead>
               <TableHead className="w-10">
                 <span className="sr-only">Actions</span>
@@ -93,11 +96,11 @@ export function EsppTab({ data, pricing, open, sync }: TabProps) {
                   {fmtCurrency(gain)}
                   {g?.realized != null && lot!.held > 0 ? <div className="text-muted-foreground text-xs">realized {fmtCurrency(g.realized)}</div> : null}
                 </TableCell>
-                <TableCell>{fmtDate(r.qualifyingDate)}</TableCell>
+                {us ? <TableCell>{r.qualifyingDate ? fmtDate(r.qualifyingDate) : "–"}</TableCell> : null}
                 <TableCell>
                   <div className="flex flex-col items-start gap-1">
                     {r.afterLeave ? <Badge variant="warning-subtle">After leave date</Badge> : null}
-                    {!lot || lot.held > 0 ? <Badge variant={r.status.qualified ? "success-subtle" : "warning-subtle"}>{r.status.label}</Badge> : null}
+                    {r.status && (!lot || lot.held > 0) ? <Badge variant={r.status.qualified ? "success-subtle" : "warning-subtle"}>{r.status.label}</Badge> : null}
                     {lot ? <LotStatus row={lot} sync={sync} /> : null}
                   </div>
                 </TableCell>
@@ -117,7 +120,7 @@ export function EsppTab({ data, pricing, open, sync }: TabProps) {
                 <TableCell />
                 <TableCell />
                 <TableCell className="text-end tabular-nums">{fmtPrice(o.offeringFmv)}</TableCell>
-                <TableCell colSpan={COLUMNS - 6} className="text-muted-foreground text-sm">
+                <TableCell colSpan={columns - 6} className="text-muted-foreground text-sm">
                   {o.purchases.length === 0 ? "Edit the offering to add its purchases." : "All purchases are skipped or after the leave date."}
                 </TableCell>
                 <TableCell>

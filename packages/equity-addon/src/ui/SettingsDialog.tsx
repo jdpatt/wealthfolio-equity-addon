@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Tabs, TabsContent, TabsList, TabsTrigger } from "@wealthfolio/ui";
-import { isIsoDate, withholdingTotalPct, type RoundingRule, type Settings, type StockSplit } from "equity-core";
-import { WITHHOLDING_BUCKETS, describeError, parseNumber, parseWithholding, withholdingText, type WithholdingText } from "../viewModel";
+import { DEFAULT_WITHHOLDING_LABELS, isIsoDate, withholdingTotalPct, type RoundingRule, type Settings, type StockSplit, type TaxRules, type WithholdingBucket } from "equity-core";
+import { describeError, parseNumber, parseWithholding, withholdingBuckets, withholdingText, type WithholdingText } from "../viewModel";
 import { normSymbol } from "../prices";
 import { writableAccounts } from "../activities";
-import { fmtDate } from "../format";
+import { fmtDate, validCurrency } from "../format";
 import { splitLabel } from "../lotsView";
 import type { AccountOption, Runtime } from "../runtime";
 import { DataPanel, type TaxSnapshotFn } from "./DataPanel";
@@ -14,14 +14,17 @@ import type { Actions } from "./types";
 interface ManualRow {
   symbol: string;
   price: string;
+  currency: string;
 }
+
+const LABEL_BUCKETS: readonly WithholdingBucket[] = ["incomeTax", "regionalTax", "social"];
 
 const NO_ACCOUNT = "__none";
 
 /** The total of the bucket fields as typed, or a dash while one isn't a number. */
 export function electionText(t: WithholdingText): string {
-  const n = WITHHOLDING_BUCKETS.map((b) => parseNumber(t[b.key]));
-  return n.some((x) => x == null) ? "-" : `${withholdingTotalPct({ federalPct: n[0]!, statePct: n[1]!, otherPct: n[2]! })}%`;
+  const n = [t.incomeTaxPct, t.regionalTaxPct, t.socialPct].map(parseNumber);
+  return n.some((x) => x == null) ? "-" : `${withholdingTotalPct({ incomeTaxPct: n[0]!, regionalTaxPct: n[1]!, socialPct: n[2]! })}%`;
 }
 
 export function SettingsDialog(p: { open: boolean; onClose: () => void; settings: Settings; actions: Actions; runtime: Runtime; symbols: readonly string[]; onApplySplit: (split: StockSplit) => void; taxSnapshot: TaxSnapshotFn }) {
@@ -36,9 +39,12 @@ function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit, sy
   const [tab, setTab] = useState("general");
   const [leave, setLeave] = useState(s.leaveDate ?? "");
   const [withholding, setWithholding] = useState<WithholdingText>(() => withholdingText(s.withholding));
+  const [taxRules, setTaxRules] = useState<TaxRules>(s.taxRules);
+  const [labels, setLabels] = useState<Record<WithholdingBucket, string>>(() => ({ incomeTax: "", regionalTax: "", social: "", ...s.withholdingLabels }));
+  const buckets = withholdingBuckets({ taxRules, withholdingLabels: labels });
   const [rounding, setRounding] = useState<RoundingRule>(s.roundingRule);
   const [taxMethod, setTaxMethod] = useState<Settings["rsuTaxMethod"]>(s.rsuTaxMethod ?? "withhold");
-  const [manual, setManual] = useState<ManualRow[]>(Object.entries(s.manualPrices).map(([symbol, price]) => ({ symbol, price: String(price) })));
+  const [manual, setManual] = useState<ManualRow[]>(Object.entries(s.manualPrices).map(([symbol, price]) => ({ symbol, price: String(price), currency: s.manualCurrencies[symbol] ?? "" })));
   const [lookback, setLookback] = useState(s.esppLookback);
   const [refund, setRefund] = useState(s.esppRefundOnLeave);
   const [accountId, setAccountId] = useState(s.defaultAccountId ?? NO_ACCOUNT);
@@ -64,15 +70,22 @@ function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit, sy
   const save = async () => {
     const errs: string[] = [];
     if (leave && !isIsoDate(leave)) errs.push("Leave date must be a valid date.");
-    const wh = parseWithholding(withholding, false);
+    const wh = parseWithholding(withholding, buckets, false);
     errs.push(...wh.errors);
     const manualPrices: Record<string, number> = {};
+    const manualCurrencies: Record<string, string> = {};
     for (const r of manual) {
       if (!r.symbol.trim() && !r.price.trim()) continue;
       const price = parseNumber(r.price);
+      const currency = r.currency.trim() ? validCurrency(r.currency) : null;
       if (!r.symbol.trim() || price == null || price < 0) errs.push(`Manual price for "${r.symbol || "(blank)"}" needs a symbol and a price of zero or more.`);
-      else manualPrices[normSymbol(r.symbol)] = price;
+      else if (r.currency.trim() && !currency) errs.push(`Manual price for ${normSymbol(r.symbol)}: currency must be a three-letter code such as USD or EUR.`);
+      else {
+        manualPrices[normSymbol(r.symbol)] = price;
+        if (currency) manualCurrencies[normSymbol(r.symbol)] = currency;
+      }
     }
+    const withholdingLabels = Object.fromEntries(LABEL_BUCKETS.filter((b) => labels[b].trim()).map((b) => [b, labels[b].trim()]));
     const rw = parseNumber(rsuWindow);
     const ew = parseNumber(esppWindow);
     for (const [label, n] of [["RSU", rw], ["ESPP", ew]] as const) if (n == null || n < 0 || n > 60 || !Number.isInteger(n)) errs.push(`${label} match window must be a whole number of days from 0 to 60.`);
@@ -94,10 +107,13 @@ function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit, sy
     const next: Settings = {
       ...s,
       leaveDate: leave || null,
+      taxRules,
       withholding: wh.value!,
+      withholdingLabels,
       roundingRule: rounding,
       rsuTaxMethod: taxMethod,
       manualPrices,
+      manualCurrencies,
       defaultAccountId: accountId === NO_ACCOUNT ? null : accountId,
       esppLookback: lookback,
       esppRefundOnLeave: refund,
@@ -180,18 +196,19 @@ function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit, sy
                 <h3 id="set-manual" className="text-sm font-semibold">
                   Manual prices
                 </h3>
-                <p className="text-muted-foreground text-xs">Used only when no market quote exists for the symbol.</p>
+                <p className="text-muted-foreground text-xs">Used only when no market quote exists for the symbol. A quoted symbol uses its Wealthfolio holding's currency.</p>
               </div>
               {manual.map((r, i) => (
-                <div key={i} className="grid items-end gap-3 sm:grid-cols-3">
+                <div key={i} className="grid items-end gap-3 sm:grid-cols-4">
                   <Field label={`Manual price ${i + 1} symbol`} value={r.symbol} onChange={(v) => setManual(manual.map((m, j) => (j === i ? { ...m, symbol: v } : m)))} />
                   <Field label={`Manual price ${i + 1} value`} type="number" value={r.price} onChange={(v) => setManual(manual.map((m, j) => (j === i ? { ...m, price: v } : m)))} />
+                  <Field label={`Manual price ${i + 1} currency`} value={r.currency} onChange={(v) => setManual(manual.map((m, j) => (j === i ? { ...m, currency: v } : m)))} placeholder="USD" />
                   <Button type="button" variant="ghost" onClick={() => setManual(manual.filter((_, j) => j !== i))} aria-label={`Remove manual price ${i + 1}`}>
                     Remove
                   </Button>
                 </div>
               ))}
-              <Button type="button" variant="outline" size="sm" onClick={() => setManual([...manual, { symbol: "", price: "" }])}>
+              <Button type="button" variant="outline" size="sm" onClick={() => setManual([...manual, { symbol: "", price: "", currency: "" }])}>
                 Add manual price
               </Button>
             </section>
@@ -202,12 +219,40 @@ function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit, sy
             </div>
           </div>
 
+          <section className="border-t pt-5 space-y-3" aria-labelledby="set-rules">
+            <h3 id="set-rules" className="text-sm font-semibold">
+              Tax rules
+            </h3>
+            <SelectField
+              label="Equity tax rules"
+              value={taxRules}
+              options={[
+                { value: "us", label: "United States" },
+                { value: "none", label: "Other (no country rules)" },
+              ]}
+              onChange={(v) => setTaxRules(v as TaxRules)}
+              hint="United States: ESPP qualifying dates, long-term dates and possible wash sales. Other: none of these; an ESPP sale's income is its purchase discount."
+            />
+            <div className="grid gap-3 sm:grid-cols-3">
+              {LABEL_BUCKETS.map((b, i) => (
+                <Field
+                  key={b}
+                  label={`Withholding bucket ${i + 1} name`}
+                  value={labels[b]}
+                  onChange={(v) => setLabels({ ...labels, [b]: v })}
+                  placeholder={DEFAULT_WITHHOLDING_LABELS[taxRules][b]}
+                  hint={i === 0 ? "Blank uses the name shown" : undefined}
+                />
+              ))}
+            </div>
+          </section>
+
           <section className="border-t pt-5 space-y-3" aria-labelledby="set-withhold">
             <h3 id="set-withhold" className="text-sm font-semibold">
               RSU withholding
             </h3>
             <div className="grid gap-3 sm:grid-cols-3">
-              {WITHHOLDING_BUCKETS.map((b) => (
+              {buckets.map((b) => (
                 <Field key={b.key} label={`${b.name} (%)`} type="number" value={withholding[b.key]} onChange={(v) => setWithholding({ ...withholding, [b.key]: v })} hint={b.hint} />
               ))}
             </div>

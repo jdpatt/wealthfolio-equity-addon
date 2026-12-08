@@ -8,6 +8,13 @@ Derived from `packages/equity-core/src` and `packages/equity-addon/src/viewModel
 - Percent fields hold percent numbers (22 means 22%).
 - Money rounds to 2 decimals, prices to 4, half away from zero.
 - Adding years clamps Feb 29 to Feb 28 in non-leap years.
+- Display: numbers, money and dates follow Wealthfolio's formatting locale. Amounts show in the tracked symbols' currency: a quoted symbol's Wealthfolio holding currency, else the manual price's currency (`Settings.manualCurrencies`), else USD. When symbols use more than one currency, the most used one is shown and a notice says totals add them without converting. Nothing is converted.
+
+## Tax rules
+
+- `Settings.taxRules`: `us` (default) or `none`.
+- `us`: ESPP qualifying dates and the qualifying/disqualifying income split, long-term dates (more than 1 year), and possible wash sales (30 days), as below.
+- `none`: none of those. No qualifying dates, long-term dates, wash-sale flags or wash windows are derived or shown. An ESPP sale's ordinary income is the purchase discount, (purchase FMV - purchase price) x shares; the rest of the gain is capital gain. Holding period is `none`.
 
 ## Vest statuses
 
@@ -28,8 +35,8 @@ Derived from `packages/equity-core/src` and `packages/equity-addon/src/viewModel
 
 ## Withholding
 
-- Withholding is split into three buckets, each a percent of the vest value: federal (income tax), state (income tax) and other (Social Security, Medicare and the like). `Settings.withholding` holds the global split; an award may override any bucket (`Award.withholding`, a blank bucket uses the global one). Each bucket and the total are 0 to 100.
-- Election = federal + state + other, a percent of gross shares.
+- Withholding is split into three buckets, each a percent of the vest value: income tax (`incomeTaxPct`; US federal), regional tax (`regionalTaxPct`; US state) and social (`socialPct`; Social Security, Medicare and the like). `Settings.withholdingLabels` names them; a blank name uses the default for the tax rules (`us`: Federal, State, Other; `none`: Income tax, Regional, Social). `Settings.withholding` holds the global split; an award may override any bucket (`Award.withholding`, a blank bucket uses the global one). Each bucket and the total are 0 to 100.
+- Election = income tax + regional tax + social, a percent of gross shares.
 - Recording a vest stores the split with it (`VestEvent.withholding`), prefilled from the award's split in effect and editable to match the vest statement. A vest recorded before 0.6.0 has none and uses the award's split in effect.
 - Tax by bucket for a vest (`withholdingAmounts`, `TaxEvent.withheldSplit`) = vest value x each bucket's percent, to the cent. `TaxEvent.withheld` stays the value of the shares withheld, so the two can differ by the rounding of withheld shares.
 - Election is clamped to 0 to 100. Withheld shares = shares x election, rounded to a whole number by the rounding rule, then clamped to 0 to shares.
@@ -39,7 +46,7 @@ Derived from `packages/equity-core/src` and `packages/equity-addon/src/viewModel
 
 ## Current price
 
-- Possible wash sale (`washSales`, derived, never stored): a sale (not a move or a sale before tracking) whose price is below its lot's cost, with another vest or ESPP purchase of the symbol (any status but skipped, not after the leave date, not the sold lot itself) within 30 days of the sale date, unless all of its received shares (net of any sold to cover) went in the same sale: the same Wealthfolio activity, or for records without one the same day. The nearest one is named, with its award or offering. A flag only; no loss is disallowed and no basis is adjusted.
+- Possible wash sale (`washSales`, derived, never stored; tax rules `us` only): a sale (not a move or a sale before tracking) whose price is below its lot's cost, with another vest or ESPP purchase of the symbol (any status but skipped, not after the leave date, not the sold lot itself) within 30 days of the sale date, unless all of its received shares (net of any sold to cover) went in the same sale: the same Wealthfolio activity, or for records without one the same day. The nearest one is named, with its award or offering. A flag only; no loss is disallowed and no basis is adjusted.
 - Ticker alias (`Settings.tickers`, symbol -> tickers, current first): a symbol is looked up in Wealthfolio under each of its tickers, then under itself. Holdings and activities under any of them count as the symbol; the addon writes under the first. With none set, the symbol is its own ticker.
 - Source order for a symbol: the quote history of a held instrument (holdings are searched across all accounts, case-insensitive symbol match, by ticker alias first), taking the newest quote; else your manual price for that symbol; else none.
 - If the quote lookup fails (for example during a recalculation), cached prices are used before the manual price. If the symbol is cleanly not held, the manual price comes before cached prices.
@@ -65,6 +72,11 @@ Derived from `packages/equity-core/src` and `packages/equity-addon/src/viewModel
 - Total = owned + unvested. Prices are per symbol.
 - These figures exist only inside the addon. Unvested and forecast shares are never written to Wealthfolio.
 
+## Vest income by year
+
+- Per calendar year, RSU vest income as the tax snapshot counts it (`vestIncomeByYear`): recorded vests at shares x FMV at vest; other vests at shares x the vest-table estimate (close on or before a past date, else the current price). Skipped vests are left out. Unrecorded vests after the leave date are kept apart as `afterLeave` (shaded, with a leave-date line on the year it falls in); the tax snapshot leaves them out. A vest with no price is counted as unpriced and adds nothing.
+- Years run from two years before the current one (or the first vest year, if later) to the last vest year; years with no vests in between show as zero. Future years are not capped: a vest far ahead just adds bars.
+
 ## Next vest and coming up
 
 - Next vest: the earliest forecast vest dated today or later, summed across awards vesting that day.
@@ -80,14 +92,14 @@ Derived from `packages/equity-core/src` and `packages/equity-addon/src/viewModel
   - Lookback off: base = purchase FMV.
 - You may enter a purchase price yourself. A blank field uses the formula.
 - Amount paid = shares x purchase price, rounded to 2 decimals.
-- Qualifying date = later of (offering date + 2 years) and (purchase date + 1 year), plus 1 day. A sale qualifies on or after that date. This matches the IRS "more than 2 years / more than 1 year" tests.
+- Qualifying date (tax rules `us` only) = later of (offering date + 2 years) and (purchase date + 1 year), plus 1 day. A sale qualifies on or after that date. This matches the IRS "more than 2 years / more than 1 year" tests.
 - Status: "Qualified" when today is on or after the qualifying date, else "Not yet (N days)".
 - Gain = current value - amount paid.
 - Skipped purchases are hidden. Rows are sorted newest purchase first.
 
 ## RSU holding period
 
-- A sale is long-term only if it is more than 1 year after the vest date (the "Long-term from" column is vest date + 1 year + 1 day), else short-term.
+- Tax rules `us` only: a sale is long-term only if it is more than 1 year after the vest date (the "Long-term from" column is vest date + 1 year + 1 day), else short-term.
 - `equity-core` also contains tax and sell-or-wait helpers. The UI does not use them. Tax rates were removed from settings in 0.2.0.
 
 ## Lots and Wealthfolio
@@ -118,6 +130,7 @@ Derived from `packages/equity-core/src` and `packages/equity-addon/src/viewModel
 - Write order: records, then index. Delete order: index, then record. A crash leaves an unindexed record at worst.
 - Repair index: keeps listed ids whose record exists, drops dangling ones, re-adopts named candidates, and re-counts sale chunks.
 - Export is one JSON bundle: format `equity-core-export`, schema version, index, settings, awards, offerings, sales.
-- Tax snapshot (`buildTaxSnapshot`) is a separate, read-only JSON: kind `equity-tax-snapshot`, version 1, `asOf`, `year`, `vests`, `excludedAfterLeave`. Each vest: id (`<award id>:<vest id>`), symbol, date, status (`actual`, `unconfirmed` past but not recorded, `forecast`), gross shares, fmv, income, withholding percents, and for `actual` only the tax withheld by bucket. Unrecorded vests are priced like the vest table (close on or before a past date, else the current price; null when none) and use the award's split in effect; those after the leave date are left out and counted. Skipped vests are left out. `esppSales` lists the year's ESPP sales mapped to a purchase (moves and shares sold before tracking left out): id (`espp:<sale id>`), symbol, date, shares, sale price, purchase date, qualifying, ordinary income and capital gain from `esppIncomeSplit` on the sold shares, holding period; `esppUnmatched` counts sales whose purchase is missing.
+- Tax snapshot (`buildTaxSnapshot`) is a separate, read-only JSON: kind `equity-tax-snapshot`, version 2, `asOf`, `year`, `taxRules`, `withholdingLabels` (the three bucket names), `vests`, `excludedAfterLeave`. Each vest: id (`<award id>:<vest id>`), symbol, currency (null when unknown), date, status (`actual`, `unconfirmed` past but not recorded, `forecast`), gross shares, fmv, income, withholding percents, and for `actual` only the tax withheld by bucket (`incomeTax`, `regionalTax`, `social`). Unrecorded vests are priced like the vest table (close on or before a past date, else the current price; null when none) and use the award's split in effect; those after the leave date are left out and counted. Skipped vests are left out. `esppSales` lists the year's ESPP sales mapped to a purchase (moves and shares sold before tracking left out): id (`espp:<sale id>`), symbol, currency, date, shares, sale price, purchase date, qualifying, ordinary income and capital gain from `esppIncomeSplit` on the sold shares, holding period (`none` under tax rules `none`); `esppUnmatched` counts sales whose purchase is missing. Version 2 (0.8.0) renamed the buckets from `federal`, `state`, `other` and added `taxRules`, `withholdingLabels` and the currencies.
 - Schema 2 (0.6.0) split the withholding election. Schema 1 data is migrated on read and on import: the settings election becomes the federal bucket (state and other 0), and an award override becomes a full override with the whole election as federal, so totals and withheld shares are unchanged. A 0.5 build refuses schema 2 data.
+- Schema 3 (0.8.0) renamed the buckets `federalPct`, `statePct`, `otherPct` to `incomeTaxPct`, `regionalTaxPct`, `socialPct`. Schema 2 data is migrated on read and on import, in settings, award overrides and each recorded vest's split, with the same values. A 0.7 build refuses schema 3 data.
 - Import checks format and schema version (a newer schema is refused) and the size cap before writing. Replace removes records not in the bundle. Merge keeps them. Settings are normalised: defaults filled in, unknown keys dropped.

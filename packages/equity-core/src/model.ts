@@ -70,29 +70,54 @@ export interface EsppRates {
 export const DEFAULT_ESPP_RATES: EsppRates = { ordinaryPct: 32, shortTermCapGainPct: 32, longTermCapGainPct: 15 };
 
 /**
- * RSU tax withheld at vest, as percents of the vest value, by bucket: federal income tax, state income tax,
- * and other (Social Security, Medicare and the like). Their sum is the withholding election.
+ * RSU tax withheld at vest, as percents of the vest value, by bucket: income tax (US federal), regional
+ * income tax (US state) and social contributions (US Social Security, Medicare and the like). Their sum is
+ * the withholding election. Settings.withholdingLabels names the buckets for display.
  */
 export interface WithholdingSplit {
-  federalPct: number;
-  statePct: number;
-  otherPct: number;
+  incomeTaxPct: number;
+  regionalTaxPct: number;
+  socialPct: number;
 }
 
 /** The withholding election: the sum of the buckets. */
-export const withholdingTotalPct = (w: WithholdingSplit): number => roundTo(w.federalPct + w.statePct + w.otherPct, 6);
+export const withholdingTotalPct = (w: WithholdingSplit): number => roundTo(w.incomeTaxPct + w.regionalTaxPct + w.socialPct, 6);
 
 /** The split in effect: each bucket the override sets, else the global one. */
 export const effectiveWithholding = (global: WithholdingSplit, override?: Partial<WithholdingSplit>): WithholdingSplit => ({
-  federalPct: override?.federalPct ?? global.federalPct,
-  statePct: override?.statePct ?? global.statePct,
-  otherPct: override?.otherPct ?? global.otherPct,
+  incomeTaxPct: override?.incomeTaxPct ?? global.incomeTaxPct,
+  regionalTaxPct: override?.regionalTaxPct ?? global.regionalTaxPct,
+  socialPct: override?.socialPct ?? global.socialPct,
 });
+
+/** Withholding buckets, as named in Settings.withholdingLabels. */
+export type WithholdingBucket = "incomeTax" | "regionalTax" | "social";
+
+/**
+ * Which country's equity tax rules the addon applies. "us": ESPP qualifying dispositions, long-term dates
+ * (more than a year) and possible wash sales (30 days). "none": none of them; ESPP sales split into the
+ * purchase discount (income) and the rest (gain).
+ */
+export type TaxRules = "us" | "none";
+
+/** Default names of the withholding buckets for each set of tax rules. */
+export const DEFAULT_WITHHOLDING_LABELS: Record<TaxRules, Record<WithholdingBucket, string>> = {
+  us: { incomeTax: "Federal", regionalTax: "State", social: "Other" },
+  none: { incomeTax: "Income tax", regionalTax: "Regional", social: "Social" },
+};
+
+/** A bucket's name: the one set in Settings, else the default for the tax rules. */
+export const withholdingLabel = (s: Pick<Settings, "taxRules" | "withholdingLabels">, b: WithholdingBucket): string =>
+  s.withholdingLabels[b]?.trim() || DEFAULT_WITHHOLDING_LABELS[s.taxRules][b];
 
 export interface Settings {
   leaveDate: ISODate | null;
+  /** Tax rules applied to sales and holding periods. */
+  taxRules: TaxRules;
   /** Global withholding split; each award can override any bucket. */
   withholding: WithholdingSplit;
+  /** Names for the withholding buckets; a blank or missing one uses the default for `taxRules`. */
+  withholdingLabels: Partial<Record<WithholdingBucket, string>>;
   /**
    * How the employer pays RSU tax: keeps shares back ("withhold") or delivers every share and sells
    * some ("sell-to-cover"). Applied when a vest is recorded; each vest keeps the method it was recorded with.
@@ -107,6 +132,8 @@ export interface Settings {
   splits: StockSplit[];
   roundingRule: RoundingRule;
   manualPrices: Record<string, number>; // by symbol
+  /** Currency (ISO 4217) of a symbol's manual price; a held symbol uses its Wealthfolio holding's currency. */
+  manualCurrencies: Record<string, string>; // by symbol
   defaultAccountId: string | null;
   esppLookback: boolean; // default for new offerings
   esppRefundOnLeave: boolean;
@@ -123,12 +150,15 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   leaveDate: null,
-  withholding: { federalPct: 22, statePct: 0, otherPct: 0 },
+  taxRules: "us",
+  withholding: { incomeTaxPct: 22, regionalTaxPct: 0, socialPct: 0 },
+  withholdingLabels: {},
   rsuTaxMethod: "withhold",
   tickers: {},
   splits: [],
   roundingRule: "nearest",
   manualPrices: {},
+  manualCurrencies: {},
   defaultAccountId: null,
   esppLookback: true,
   esppRefundOnLeave: false,
@@ -268,7 +298,7 @@ export interface TaxEvent {
   holdingPeriod: "short" | "long" | "none";
   withheld: number;
   /** RSU vest only: tax withheld by bucket (vest value x each bucket's percent). */
-  withheldSplit?: { federal: number; state: number; other: number };
+  withheldSplit?: { incomeTax: number; regionalTax: number; social: number };
 }
 /** Output side of the deferred tax engine; shape only. */
 export interface TaxResult {

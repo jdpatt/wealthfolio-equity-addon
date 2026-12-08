@@ -34,7 +34,7 @@ async function props(): Promise<TabProps> {
   await runBoot(repo, TODAY);
   const [awards, offerings, settings] = [await repo.listAwards(), await repo.listOfferings(), await repo.getSettings()];
   const prices = resolveAll(
-    { ACME: { symbol: "ACME", assetId: null, quotes: [], status: "missing", lookupFailed: false, cachedAt: null, cachedQuotes: [] } },
+    { ACME: { symbol: "ACME", assetId: null, quotes: [], status: "missing", lookupFailed: false, cachedAt: null, cachedQuotes: [], currency: null } },
     settings.manualPrices,
   );
   const runtime = { repo, today: () => TODAY, bootError: null, prices: new PriceService({} as never), listAccounts: async () => [], activities: {} as never, addonId: "equity-comp", setAwaiting: () => {}, log: () => {}, navigate: async () => {}, holdings: async () => [], onPortfolioUpdated: () => () => {} } as Runtime;
@@ -87,13 +87,14 @@ describe("tab render smoke", () => {
     expect(out).toMatch(/\d+ items need your attention/);
     expect(out).toContain("Record actuals");
     expect(out).toContain("Vesting");
-    expect(out).toContain("Equity today");
-    expect(out).toContain("ACME ·"); // current price chip
+    expect(out).toContain(">Overview<");
+    expect(out).toContain("Current price of ACME"); // quote chip (no quote in the fixture)
     for (const label of ["Total owned", "ESPP shares", "Vested award shares", "Total unvested", "Unvested RSUs"]) expect(out).toContain(label);
     expect(out).toContain("Next vest");
     expect(out).toContain("Award ID A-1001");
     expect(out).toContain("Coming up");
     expect(out).toContain("Timeline");
+    expect(out).toContain("Vest income by year");
     expect(out).toMatch(/wash window/i);
     expect(out).toContain("after leave date"); // the fixture sets a leave date and has later vests
     expect(out).not.toContain("What-if");

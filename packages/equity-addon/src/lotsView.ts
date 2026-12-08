@@ -27,6 +27,7 @@ import {
   type SaleEvent,
   type SaleMapping,
   type StockSplit,
+  type TaxRules,
   type WashSaleFlag,
   type VestEvent,
 } from "equity-core";
@@ -133,7 +134,7 @@ export function lotsView(
   activities: readonly AccountActivity[] | null,
   priceOf: (symbol: string) => number | null,
   today: ISODate,
-  opts: { windows?: LinkWindows; leaveDate?: ISODate | null; splits?: readonly StockSplit[] } = {},
+  opts: { windows?: LinkWindows; leaveDate?: ISODate | null; splits?: readonly StockSplit[]; taxRules?: TaxRules } = {},
 ): LotsView {
   const windows = opts.windows ?? { rsu: 3, espp: 10 };
   const lots = lotsFromData(data.awards, data.offerings);
@@ -217,7 +218,7 @@ export function lotsView(
       .map((purchase) => ({ offering, purchase })),
   );
 
-  const rows = lotSummary(lots, data.sales, priceOf, today);
+  const rows = lotSummary(lots, data.sales, priceOf, today, opts.taxRules);
   const salesByLot = new Map<string, SaleEvent[]>();
   for (const s of data.sales) {
     const k = `${s.sourceType}:${s.sourceId}`;
@@ -242,7 +243,7 @@ export function lotsView(
     staleSales,
     partial,
     duePurchases,
-    washSales: washSales(lots, data.sales, data, opts.leaveDate),
+    washSales: washSales(lots, data.sales, data, opts.leaveDate, opts.taxRules),
     ...splitChanges(lots, activities, opts.splits ?? []),
   };
 }

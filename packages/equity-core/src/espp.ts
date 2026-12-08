@@ -1,5 +1,5 @@
 import { addDays, addYears, isMoreThanYearsAfter, type ISODate } from "./dates.js";
-import { roundMoney, roundPrice, type EsppRates, type TaxEvent } from "./model.js";
+import { roundMoney, roundPrice, type EsppRates, type TaxEvent, type TaxRules } from "./model.js";
 
 /** (1 - discount) x lower(offering, purchase) with lookback, else x purchase FMV only. */
 export function esppPurchasePrice(args: {
@@ -37,18 +37,22 @@ export interface EsppIncomeSplit {
   ordinaryIncome: number;
   capitalGain: number; // may be negative (loss)
   totalGain: number; // (sell - price) x shares == ordinary + capital
-  holdingPeriod: "short" | "long";
+  /** "none" under tax rules "none", which have no holding periods. */
+  holdingPeriod: "short" | "long" | "none";
 }
 
 /**
- * Splits the gain of selling `lot` at `sellPrice` on `sellDate`.
+ * Splits the gain of selling `lot` at `sellPrice` on `sellDate`. Under tax rules "none" there are no
+ * qualifying dispositions or holding periods: ordinary = the purchase discount (purchaseFmv - price) x shares.
+ * Under "us":
  *  disqualifying: ordinary = (purchaseFmv - price) x shares; capital = (sell - purchaseFmv) x shares.
  *  qualifying (sellDate >= qualifying date): ordinary = max(0, min(gain, discountPct x offeringFmv x shares));
  *    capital = gain - ordinary.  `gain` = (sell - price) x shares.
  * Holding period is long when sellDate is more than 1 year after purchase.
  */
-export function esppIncomeSplit(lot: EsppLot, sellDate: ISODate, sellPrice: number): EsppIncomeSplit {
-  const qualifying = sellDate >= esppQualifyingDate(lot.offeringDate, lot.purchaseDate);
+export function esppIncomeSplit(lot: EsppLot, sellDate: ISODate, sellPrice: number, rules: TaxRules = "us"): EsppIncomeSplit {
+  const us = rules === "us";
+  const qualifying = us && sellDate >= esppQualifyingDate(lot.offeringDate, lot.purchaseDate);
   const totalGain = (sellPrice - lot.price) * lot.shares;
   let ordinary: number;
   if (qualifying) {
@@ -62,7 +66,7 @@ export function esppIncomeSplit(lot: EsppLot, sellDate: ISODate, sellPrice: numb
     ordinaryIncome: roundMoney(ordinary),
     capitalGain: roundMoney(totalGain - ordinary),
     totalGain: roundMoney(totalGain),
-    holdingPeriod: isMoreThanYearsAfter(lot.purchaseDate, sellDate, 1) ? "long" : "short",
+    holdingPeriod: !us ? "none" : isMoreThanYearsAfter(lot.purchaseDate, sellDate, 1) ? "long" : "short",
   };
 }
 

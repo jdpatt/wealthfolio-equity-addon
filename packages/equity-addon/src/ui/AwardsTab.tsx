@@ -14,7 +14,7 @@ import {
   TableRow,
 } from "@wealthfolio/ui";
 import type { Award } from "equity-core";
-import { fmtCurrency, fmtCurrency0, fmtDate, fmtMonth, fmtPrice, fmtShares } from "../format";
+import { fmtCurrency, fmtCurrency0, fmtDate, fmtMonth, fmtMonthShort, fmtPrice, fmtShares } from "../format";
 import { awardLabel, awardShareSplit, CHART_RANGES, cumulativeSeries, groupByMonth, unvestedRows, type ChartRange, type UnvestedRow } from "../viewModel";
 import { CardHeading, HideSoldToggle, isGone, Notice } from "./parts";
 import { ActionsMenu } from "./menus";
@@ -42,7 +42,7 @@ export function AwardsTab({ data, pricing, today, open, sync }: TabProps) {
   return (
     <div className="space-y-4">
       <FutureVesting rows={view.rows} today={today} excluded={view.excludedCount} hidden={view.excludedRows} leave={leave} />
-      <VestedCard awards={data.awards} sync={sync} />
+      <VestedCard awards={data.awards} sync={sync} us={data.settings.taxRules === "us"} />
       <Card>
         <CardContent className="space-y-3 pt-6">
           <CardHeading kicker="Vesting schedule" title="Future vesting details" />
@@ -108,7 +108,7 @@ function VestTableRow({ row, open }: { row: UnvestedRow; open: Openers }) {
 }
 
 /** Vests that delivered shares: what is still held, what was sold, and whether Wealthfolio has them. */
-function VestedCard({ awards, sync }: { awards: readonly Award[]; sync: Sync }) {
+function VestedCard({ awards, sync, us }: { awards: readonly Award[]; sync: Sync; us: boolean }) {
   const [hideSold, setHideSold] = useState(true);
   const all = sync.view.rows.filter((r) => r.lot.type === "rsu").sort((a, b) => (a.lot.acquired < b.lot.acquired ? 1 : -1));
   if (all.length === 0) return null;
@@ -130,7 +130,7 @@ function VestedCard({ awards, sync }: { awards: readonly Award[]; sync: Sync }) 
               <TableHead className="text-end">FMV at vest</TableHead>
               <TableHead className="text-end">Held value</TableHead>
               <TableHead className="text-end">Gain</TableHead>
-              <TableHead>Long-term from</TableHead>
+              {us ? <TableHead>Long-term from</TableHead> : null}
               <TableHead>Status</TableHead>
               <TableHead className="w-10">
                 <span className="sr-only">Actions</span>
@@ -140,7 +140,7 @@ function VestedCard({ awards, sync }: { awards: readonly Award[]; sync: Sync }) 
           <TableBody>
             {rows.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={10} className="text-muted-foreground py-6 text-center text-sm">
+                <TableCell colSpan={us ? 10 : 9} className="text-muted-foreground py-6 text-center text-sm">
                   Every vest is sold or moved out.
                 </TableCell>
               </TableRow>
@@ -163,7 +163,7 @@ function VestedCard({ awards, sync }: { awards: readonly Award[]; sync: Sync }) 
                     {r.held > 0 || realized != null ? fmtCurrency(gain) : "–"}
                     {realized != null && r.held > 0 ? <div className="text-muted-foreground text-xs">realized {fmtCurrency(realized)}</div> : null}
                   </TableCell>
-                  <TableCell>{r.held > 0 ? fmtDate(r.longTermDate) : "–"}</TableCell>
+                  {us ? <TableCell>{r.held > 0 && r.longTermDate ? fmtDate(r.longTermDate) : "–"}</TableCell> : null}
                   <TableCell>
                     <LotStatus row={r} sync={sync} />
                   </TableCell>
@@ -253,7 +253,7 @@ const shortDate = (n: number) => {
 };
 const axisDate = (n: number) => {
   const d = new Date(n * 86_400_000);
-  return `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getUTCMonth()]} ${String(d.getUTCFullYear()).slice(2)}`;
+  return fmtMonthShort(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`);
 };
 
 export function FutureVesting({ rows, today, excluded, hidden, leave }: { rows: readonly UnvestedRow[]; today: string; excluded: number; hidden: readonly UnvestedRow[]; leave: string | null }) {
@@ -315,7 +315,7 @@ export function FutureVesting({ rows, today, excluded, hidden, leave }: { rows: 
                   }}
                 />
                 {shadeFrom != null ? <ReferenceArea x1={shadeFrom} x2={series[series.length - 1]!.t} fill="var(--warning)" fillOpacity={0.18} stroke="none" ifOverflow="hidden" /> : null}
-                {shadeFrom != null ? <ReferenceLine x={shadeFrom} stroke="var(--warning)" strokeWidth={3} ifOverflow="hidden" label={{ value: "Leave date", position: "insideTopRight", fill: "var(--warning)", fontSize: 12 }} /> : null}
+                {shadeFrom != null ? <ReferenceLine x={shadeFrom} stroke="var(--warning)" strokeWidth={3} ifOverflow="hidden" label={{ value: "Leave date", position: "insideTopLeft", fill: "var(--warning)", fontSize: 12 }} /> : null}
                 <Area type="stepAfter" dataKey={mode} stroke="var(--chart-1)" strokeWidth={2} fill="url(#equity-unvested-fill)" isAnimationActive={false} />
               </AreaChart>
             </ResponsiveContainer>

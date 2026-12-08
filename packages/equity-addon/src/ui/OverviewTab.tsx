@@ -1,8 +1,8 @@
-import { useMemo } from "react";
-import { Cell, Pie, PieChart, ResponsiveContainer } from "recharts";
-import { Badge, Card, CardContent, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@wealthfolio/ui";
+import { useMemo, type ReactNode } from "react";
+import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Badge, Card, CardContent, GainAmount, GainPercent, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, useAmountFormatting } from "@wealthfolio/ui";
 import { daysBetween } from "equity-core";
-import { fmtCurrency, fmtDate, fmtPrice, fmtShares } from "../format";
+import { displayCurrency, fmtCurrency, fmtCurrency0, fmtDate, fmtMonthName, fmtShares } from "../format";
 import { holdingRoute, priceFor } from "../prices";
 import {
   addMonths,
@@ -12,10 +12,13 @@ import {
   nextVest,
   snoozedCount,
   type EquityPosition,
+  type SymbolQuote,
   unvestedRows,
   upcomingEvents,
   type UpcomingEvent,
   type UpcomingKind,
+  vestIncomeByYear,
+  type VestIncomeYear,
 } from "../viewModel";
 import { FutureVesting } from "./AwardsTab";
 import { CardHeading, Notice } from "./parts";
@@ -33,6 +36,7 @@ export function OverviewTab({ data, prices, pricing, today, runtime, sync }: Tab
   const unvested = useMemo(() => unvestedRows(data.awards, pricing), [data.awards, pricing]);
   const upcoming = useMemo(() => upcomingEvents(data.awards, data.offerings, pricing), [data.awards, data.offerings, pricing]);
   const timeline = useMemo(() => eventTimeline(data.awards, data.offerings, pricing), [data.awards, data.offerings, pricing]);
+  const income = useMemo(() => vestIncomeByYear(data.awards, pricing), [data.awards, pricing]);
 
   return (
     <div className="space-y-4">
@@ -58,6 +62,7 @@ export function OverviewTab({ data, prices, pricing, today, runtime, sync }: Tab
               <Card>
                 <CardContent className="space-y-4 pt-6">
                   <EquityToday
+                    side={income.length > 0 ? <VestIncomePanel years={income} thisYear={Number(today.slice(0, 4))} leave={data.settings.leaveDate} /> : null}
                     position={position}
                     routeOf={(symbol) => holdingRoute(priceFor(prices, symbol))}
                     navigate={(route) => void runtime.navigate(route).catch((e) => runtime.log(`Could not open ${route}: ${String(e)}`))}
@@ -65,7 +70,7 @@ export function OverviewTab({ data, prices, pricing, today, runtime, sync }: Tab
                   <PositionTable position={position} />
                 </CardContent>
               </Card>
-              {timeline.lanes.length > 0 ? <TimelineCard timeline={timeline} today={today} /> : null}
+              {timeline.lanes.length > 0 ? <TimelineCard timeline={timeline} today={today} wash={data.settings.taxRules === "us"} /> : null}
             </div>
             <div className="flex flex-col gap-4">
               <NextVestCard next={next} />
@@ -81,7 +86,37 @@ export function OverviewTab({ data, prices, pricing, today, runtime, sync }: Tab
   );
 }
 
-function EquityToday({ position, routeOf, navigate }: { position: EquityPosition; routeOf: (symbol: string) => string | null; navigate: (route: string) => void }) {
+/**
+ * A symbol's name, price and day change, coloured like Wealthfolio's holdings. Opens the holding page when the
+ * price comes from Wealthfolio quotes.
+ */
+function QuoteChip({ quote: q, route, navigate }: { quote: SymbolQuote; route: string | null; navigate: (route: string) => void }) {
+  const { formatPrice } = useAmountFormatting();
+  const currency = q.currency ?? displayCurrency();
+  const body = (
+    <div className="rounded-lg border px-3 py-1.5 text-end">
+      <div className="flex items-baseline justify-end gap-2 text-xs">
+        <span className="font-semibold">{q.symbol}</span>
+        {q.name ? <span className="text-muted-foreground max-w-48 truncate">{q.name}</span> : null}
+      </div>
+      <div className="flex items-baseline justify-end gap-2 text-sm tabular-nums">
+        <span className="font-semibold">{q.price == null ? "No price" : formatPrice(q.price, currency)}</span>
+        {q.change != null ? <GainAmount value={q.change} currency={currency} className="text-xs" /> : null}
+        {q.changePct != null ? <GainPercent value={q.changePct} className="text-xs" /> : null}
+      </div>
+    </div>
+  );
+  return route ? (
+    <button type="button" className="hover:bg-muted focus-visible:ring-ring rounded-lg focus-visible:outline-none focus-visible:ring-2" title={`Open ${q.symbol} in Wealthfolio for its price chart`} onClick={() => navigate(route)}>
+      {body}
+    </button>
+  ) : (
+    <div title={`Current price of ${q.symbol}`}>{body}</div>
+  );
+}
+
+/** `side`: shown beside the donut on wide screens, below it on narrow ones. */
+function EquityToday({ position, routeOf, navigate, side }: { position: EquityPosition; routeOf: (symbol: string) => string | null; navigate: (route: string) => void; side: ReactNode }) {
   const { owned, unvested, total } = position;
   const byValue = total.value != null && total.value > 0;
   const measure = (l: { shares: number; value: number | null }) => (byValue ? (l.value ?? 0) : l.shares);
@@ -94,62 +129,55 @@ function EquityToday({ position, routeOf, navigate }: { position: EquityPosition
   return (
     <div className="space-y-3">
       <CardHeading
-        kicker="Equity today"
+        kicker="Overview"
         aside={
-          <div className="flex flex-wrap justify-end gap-1.5">
-            {position.prices.map((p) => {
-              const text = `${p.symbol} · ${p.price == null ? "no price" : fmtPrice(p.price)}`;
-              const route = routeOf(p.symbol);
-              return route ? (
-                <button key={p.symbol} type="button" className="focus-visible:ring-ring rounded-md focus-visible:outline-none focus-visible:ring-2" title={`Open ${p.symbol} in Wealthfolio for its price chart`} onClick={() => navigate(route)}>
-                  <Badge variant="outline" className="hover:bg-muted cursor-pointer">
-                    {text}
-                  </Badge>
-                </button>
-              ) : (
-                <Badge key={p.symbol} variant="outline" title={`Current price of ${p.symbol}`}>
-                  {text}
-                </Badge>
-              );
-            })}
+          <div className="flex flex-wrap justify-end gap-2">
+            {position.prices.map((q) => (
+              <QuoteChip key={q.symbol} quote={q} route={routeOf(q.symbol)} navigate={navigate} />
+            ))}
           </div>
         }
       />
-      <div className="relative mx-auto h-48 w-full max-w-xs" role="img" aria-label={`Owned ${pct(slices[0]!.value)}, unvested ${pct(slices[1]!.value)}, total ${fmtCurrency(total.value)}`}>
-        <ResponsiveContainer width="100%" height="100%">
-          <PieChart>
-            <Pie data={sum > 0 ? slices : [{ name: "None", value: 1, color: "var(--muted)" }]} dataKey="value" nameKey="name" innerRadius="68%" outerRadius="100%" paddingAngle={sum > 0 ? 2 : 0} cornerRadius={6} stroke="none" isAnimationActive={false}>
-              {(sum > 0 ? slices : [{ color: "var(--muted)" }]).map((s, i) => (
-                <Cell key={i} fill={s.color} />
-              ))}
-            </Pie>
-          </PieChart>
-        </ResponsiveContainer>
-        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-          <div className="text-xl font-bold">{fmtCurrency(total.value)}</div>
-          <div className="text-muted-foreground text-xs">{fmtShares(total.shares)} shares</div>
+      <div className={side ? "grid items-center gap-6 md:grid-cols-2" : undefined}>
+        <div className="space-y-3">
+          <div className="relative mx-auto h-56 w-full max-w-xs" role="img" aria-label={`Owned ${pct(slices[0]!.value)}, unvested ${pct(slices[1]!.value)}, total ${fmtCurrency(total.value)}`}>
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie data={sum > 0 ? slices : [{ name: "None", value: 1, color: "var(--muted)" }]} dataKey="value" nameKey="name" innerRadius="76%" outerRadius="100%" paddingAngle={sum > 0 ? 2 : 0} cornerRadius={6} stroke="none" isAnimationActive={false}>
+                  {(sum > 0 ? slices : [{ color: "var(--muted)" }]).map((s, i) => (
+                    <Cell key={i} fill={s.color} />
+                  ))}
+                </Pie>
+              </PieChart>
+            </ResponsiveContainer>
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+              <div className="text-xl font-bold tabular-nums">{fmtCurrency(total.value)}</div>
+              <div className="text-muted-foreground text-xs">{fmtShares(total.shares)} shares</div>
+            </div>
+          </div>
+          <ul className="flex flex-wrap justify-center gap-x-6 gap-y-1 text-sm">
+            {slices.map((s) => (
+              <li key={s.name} className="flex items-center gap-2">
+                <span className="inline-block size-2.5 rounded-full" style={{ backgroundColor: s.color }} aria-hidden="true" />
+                <span>{s.name}</span>
+                <span className="text-muted-foreground">{pct(s.value)}</span>
+              </li>
+            ))}
+          </ul>
+          {total.value == null ? <Notice kind="warning">A price is missing for at least one symbol, so totals are not valued. Add a manual price in Settings.</Notice> : null}
+          {position.excludedAfterLeave > 0 ? (
+            <p className="text-muted-foreground text-center text-xs">
+              Excludes {position.excludedAfterLeave} vest{position.excludedAfterLeave === 1 ? "" : "s"} after leave date.
+            </p>
+          ) : null}
+          {position.awaitingCount > 0 ? (
+            <p className="text-muted-foreground text-center text-xs">
+              {position.awaitingCount} vest{position.awaitingCount === 1 ? " is" : "s are"} waiting for your input and not counted yet.
+            </p>
+          ) : null}
         </div>
+        {side}
       </div>
-      <ul className="flex flex-wrap justify-center gap-x-6 gap-y-1 text-sm">
-        {slices.map((s) => (
-          <li key={s.name} className="flex items-center gap-2">
-            <span className="inline-block size-2.5 rounded-full" style={{ backgroundColor: s.color }} aria-hidden="true" />
-            <span>{s.name}</span>
-            <span className="text-muted-foreground">{pct(s.value)}</span>
-          </li>
-        ))}
-      </ul>
-      {total.value == null ? <Notice kind="warning">A price is missing for at least one symbol, so totals are not valued. Add a manual price in Settings.</Notice> : null}
-      {position.excludedAfterLeave > 0 ? (
-        <p className="text-muted-foreground text-center text-xs">
-          Excludes {position.excludedAfterLeave} vest{position.excludedAfterLeave === 1 ? "" : "s"} after leave date.
-        </p>
-      ) : null}
-      {position.awaitingCount > 0 ? (
-        <p className="text-muted-foreground text-center text-xs">
-          {position.awaitingCount} vest{position.awaitingCount === 1 ? " is" : "s are"} waiting for your input and not counted yet.
-        </p>
-      ) : null}
     </div>
   );
 }
@@ -227,6 +255,79 @@ const KIND: Record<UpcomingKind, { label: string; variant: "outline" | "secondar
   qualifies: { label: "ESPP qualifies", variant: "success-subtle" },
 };
 
+/**
+ * RSU vest income per calendar year: recorded (owned colour), estimated (unvested colour) and, after the leave
+ * date, estimated vests that won't happen if you leave (shaded like the future-vesting chart), with a leave line.
+ */
+function VestIncomePanel({ years, thisYear, leave }: { years: readonly VestIncomeYear[]; thisYear: number; leave: string | null }) {
+  const unpriced = years.reduce((a, y) => a + y.unpriced, 0);
+  const current = years.find((y) => y.year === thisYear);
+  const anyAfterLeave = years.some((y) => y.afterLeave > 0);
+  const leaveYear = leave ? Number(leave.slice(0, 4)) : null;
+  const showLeave = leaveYear != null && years.some((y) => y.year === leaveYear) && anyAfterLeave;
+  const legend = [
+    { key: "recorded", label: "Recorded", color: OWNED_COLOR },
+    { key: "estimated", label: "Estimated", color: UNVESTED_COLOR },
+    ...(anyAfterLeave ? [{ key: "afterLeave", label: "After leave date", color: LEAVE_FILL }] : []),
+  ];
+  return (
+    <section className="space-y-3" aria-label="Vest income by year">
+      <div className="flex items-start justify-between gap-3">
+        <div className="text-base font-semibold tabular-nums">{current ? `${fmtCurrency0(current.recorded + current.estimated)} in ${thisYear}` : null}</div>
+        <ul className="text-muted-foreground flex flex-wrap justify-end gap-x-4 gap-y-1 text-xs">
+          {legend.map((l) => (
+            <li key={l.key} className="flex items-center gap-1.5">
+              <span className="inline-block size-2.5 rounded-full" style={{ backgroundColor: l.color }} aria-hidden="true" />
+              {l.label}
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div
+        className="h-56 w-full"
+        role="img"
+        aria-label={years.map((y) => `${y.year}: ${fmtCurrency0(y.recorded)} recorded, ${fmtCurrency0(y.estimated)} estimated${y.afterLeave ? `, ${fmtCurrency0(y.afterLeave)} after leave date` : ""}`).join("; ")}
+      >
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={years as VestIncomeYear[]} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+            <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="var(--border)" />
+            <XAxis dataKey="year" tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} />
+            <YAxis tickFormatter={(v: number) => fmtCurrency0(v)} tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} width={64} />
+            <Tooltip
+              cursor={{ fill: "var(--muted)", opacity: 0.4 }}
+              content={({ active, payload }) => {
+                const y = active ? (payload?.[0]?.payload as VestIncomeYear | undefined) : undefined;
+                if (!y) return null;
+                return (
+                  <div className="bg-popover text-popover-foreground rounded-md border p-2 text-xs shadow-md">
+                    <div className="font-medium">{y.year}</div>
+                    <div className="tabular-nums">Recorded {fmtCurrency(y.recorded)}</div>
+                    <div className="tabular-nums">Estimated {fmtCurrency(y.estimated)}</div>
+                    {y.afterLeave ? <div className="tabular-nums">After leave date {fmtCurrency(y.afterLeave)}</div> : null}
+                    <div className="text-muted-foreground">
+                      {y.vests} vest{y.vests === 1 ? "" : "s"}
+                      {y.unpriced ? `, ${y.unpriced} without a price` : ""}
+                    </div>
+                  </div>
+                );
+              }}
+            />
+            <Bar dataKey="recorded" stackId="income" fill={OWNED_COLOR} isAnimationActive={false} />
+            <Bar dataKey="estimated" stackId="income" fill={UNVESTED_COLOR} isAnimationActive={false} />
+            <Bar dataKey="afterLeave" stackId="income" fill={LEAVE_FILL} isAnimationActive={false} />
+            {showLeave ? <ReferenceLine x={leaveYear!} stroke="var(--warning)" strokeWidth={3} label={{ value: "Leave date", position: "insideTopLeft", fill: "var(--warning)", fontSize: 12 }} /> : null}
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+      {unpriced ? (
+        <p className="text-muted-foreground text-xs">
+          {unpriced} vest{unpriced === 1 ? " has" : "s have"} no price and {unpriced === 1 ? "is" : "are"} not counted.
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
 function ComingUpCard({ events }: { events: readonly UpcomingEvent[] }) {
   return (
     <Card className="flex-1">
@@ -265,9 +366,12 @@ const MARK: Record<UpcomingKind, { label: string; color: string }> = {
   purchase: { label: "ESPP purchase", color: OWNED_COLOR },
   qualifies: { label: "ESPP qualifies", color: "var(--success)" },
 };
+/** Estimated income after the leave date, shaded like the future-vesting chart's leave region. */
+const LEAVE_FILL = "color-mix(in srgb, var(--warning) 35%, transparent)";
 const WASH_FILL = "color-mix(in srgb, var(--warning) 22%, transparent)";
 
-function TimelineCard({ timeline: t, today }: { timeline: EventTimeline; today: string }) {
+/** `wash`: show wash windows (US tax rules only). */
+function TimelineCard({ timeline: t, today, wash }: { timeline: EventTimeline; today: string; wash: boolean }) {
   const span = Math.max(1, daysBetween(t.start, t.end));
   const at = (d: string) => `${(daysBetween(t.start, d) / span) * 100}%`;
   const months: string[] = [];
@@ -287,10 +391,12 @@ function TimelineCard({ timeline: t, today }: { timeline: EventTimeline; today: 
                   {MARK[k].label}
                 </li>
               ))}
-              <li className="flex items-center gap-1.5">
-                <span className="inline-block h-2.5 w-4 rounded-sm" style={{ backgroundColor: WASH_FILL }} aria-hidden="true" />
-                Wash window
-              </li>
+              {wash ? (
+                <li className="flex items-center gap-1.5">
+                  <span className="inline-block h-2.5 w-4 rounded-sm" style={{ backgroundColor: WASH_FILL }} aria-hidden="true" />
+                  Wash window
+                </li>
+              ) : null}
             </ul>
           }
         />
@@ -301,7 +407,7 @@ function TimelineCard({ timeline: t, today }: { timeline: EventTimeline; today: 
               <div
                 className="relative h-8"
                 role="img"
-                aria-label={`${lane.symbol} from ${fmtDate(t.start)} to ${fmtDate(t.end)}: ${lane.marks.map((m) => `${MARK[m.kind].label} ${fmtDate(m.date)}`).join(", ") || "no events"}. ${washText(lane, today)}`}
+                aria-label={`${lane.symbol} from ${fmtDate(t.start)} to ${fmtDate(t.end)}: ${lane.marks.map((m) => `${MARK[m.kind].label} ${fmtDate(m.date)}`).join(", ") || "no events"}.${wash ? ` ${washText(lane, today)}` : ""}`}
               >
                 {lane.wash.map((w) => (
                   <div
@@ -332,19 +438,21 @@ function TimelineCard({ timeline: t, today }: { timeline: EventTimeline; today: 
               .filter((m) => Math.abs(daysBetween(today, m)) > 12 && daysBetween(m, t.end) > 12)
               .map((m) => (
                 <span key={m} className="absolute" style={{ insetInlineStart: at(m) }}>
-                  {fmtDate(m).slice(0, 3)}
+                  {fmtMonthName(m)}
                 </span>
               ))}
           </div>
         </div>
-        <ul className="space-y-0.5 text-sm">
-          {t.lanes.map((lane) => (
-            <li key={lane.symbol} className={lane.washNow ? "" : "text-muted-foreground"}>
-              {many ? <span className="font-medium">{lane.symbol}: </span> : null}
-              {washText(lane, today)}
-            </li>
-          ))}
-        </ul>
+        {wash ? (
+          <ul className="space-y-0.5 text-sm">
+            {t.lanes.map((lane) => (
+              <li key={lane.symbol} className={lane.washNow ? "" : "text-muted-foreground"}>
+                {many ? <span className="font-medium">{lane.symbol}: </span> : null}
+                {washText(lane, today)}
+              </li>
+            ))}
+          </ul>
+        ) : null}
       </CardContent>
     </Card>
   );

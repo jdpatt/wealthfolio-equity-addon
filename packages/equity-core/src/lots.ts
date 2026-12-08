@@ -5,7 +5,7 @@
  */
 import { addDays, addYears, daysBetween, type ISODate } from "./dates.js";
 import { esppIncomeSplit, esppQualifyingDate, type EsppLot } from "./espp.js";
-import { roundMoney, type Award, type EsppOffering, type SaleEvent } from "./model.js";
+import { roundMoney, type Award, type EsppOffering, type SaleEvent, type TaxRules } from "./model.js";
 import { rsuRealizedGain } from "./rsu.js";
 
 export type LotType = "rsu" | "espp";
@@ -748,9 +748,9 @@ export interface LotRow {
   /** ESPP sales only: the ordinary-income part of realizedGain. */
   realizedOrdinary: number;
   holding: LotHolding;
-  /** First day a sale is long-term. */
-  longTermDate: ISODate;
-  /** ESPP only: first day a sale is a qualifying disposition. */
+  /** First day a sale is long-term; absent under tax rules "none". */
+  longTermDate?: ISODate;
+  /** ESPP only, under tax rules "us": first day a sale is a qualifying disposition. */
   qualifyingDate?: ISODate;
   /** Days from today to the next of those dates still ahead, else null. */
   daysToNextMilestone: number | null;
@@ -759,7 +759,14 @@ export interface LotRow {
 /** First day a sale is long-term (more than one year after acquisition). */
 export const longTermFrom = (acquired: ISODate): ISODate => addDays(addYears(acquired, 1), 1);
 
-export function lotSummary(lots: readonly Lot[], sales: readonly SaleEvent[], priceOf: (symbol: string) => number | null, today: ISODate): LotRow[] {
+export function lotSummary(
+  lots: readonly Lot[],
+  sales: readonly SaleEvent[],
+  priceOf: (symbol: string) => number | null,
+  today: ISODate,
+  rules: TaxRules = "us",
+): LotRow[] {
+  const us = rules === "us";
   const byLot = new Map<string, SaleEvent[]>();
   for (const s of sales) byLot.set(saleLotKey(s), [...(byLot.get(saleLotKey(s)) ?? []), s]);
   return lots.map((lot) => {
@@ -772,7 +779,7 @@ export function lotSummary(lots: readonly Lot[], sales: readonly SaleEvent[], pr
     for (const s of ls) {
       if (s.beforeTracking || s.kind === "moved") continue;
       if (lot.espp) {
-        const split = esppIncomeSplit({ ...lot.espp, shares: s.shares }, s.sellDate, s.sellPrice);
+        const split = esppIncomeSplit({ ...lot.espp, shares: s.shares }, s.sellDate, s.sellPrice, rules);
         realizedGain += split.totalGain;
         realizedOrdinary += split.ordinaryIncome;
       } else realizedGain += rsuRealizedGain(s, lot.cost);
@@ -780,8 +787,8 @@ export function lotSummary(lots: readonly Lot[], sales: readonly SaleEvent[], pr
     const price = priceOf(lot.symbol);
     const heldCost = roundMoney(held * lot.cost);
     const heldValue = price == null ? null : roundMoney(held * price);
-    const longTermDate = longTermFrom(lot.acquired);
-    const qualifyingDate = lot.espp ? esppQualifyingDate(lot.espp.offeringDate, lot.acquired) : undefined;
+    const longTermDate = us ? longTermFrom(lot.acquired) : undefined;
+    const qualifyingDate = us && lot.espp ? esppQualifyingDate(lot.espp.offeringDate, lot.acquired) : undefined;
     const ahead = [longTermDate, qualifyingDate].filter((d): d is ISODate => !!d && d > today).sort();
     return {
       lot,
@@ -797,8 +804,8 @@ export function lotSummary(lots: readonly Lot[], sales: readonly SaleEvent[], pr
       realizedGain: roundMoney(realizedGain),
       realizedOrdinary: roundMoney(realizedOrdinary),
       holding: held <= EPS ? (moved > EPS && sold - moved <= EPS ? "moved" : "sold") : sold > EPS ? "partly-sold" : "held",
-      longTermDate,
-      qualifyingDate,
+      ...(longTermDate ? { longTermDate } : {}),
+      ...(qualifyingDate ? { qualifyingDate } : {}),
       daysToNextMilestone: held > EPS && ahead.length > 0 ? daysBetween(today, ahead[0]!) : null,
     };
   });
@@ -873,9 +880,10 @@ export interface WashWindow {
 /**
  * Per symbol, the days within WASH_SALE_DAYS of a vest or purchase (as `washSales` counts them, leave date
  * applied), overlapping or touching ranges merged, sorted by symbol then date. Selling at a loss on such a
- * day would be flagged. Pure.
+ * day would be flagged. None under tax rules "none". Pure.
  */
-export function washWindows(data: { awards: readonly Award[]; offerings: readonly EsppOffering[] }, leaveDate?: ISODate | null): WashWindow[] {
+export function washWindows(data: { awards: readonly Award[]; offerings: readonly EsppOffering[] }, leaveDate?: ISODate | null, rules: TaxRules = "us"): WashWindow[] {
+  if (rules !== "us") return [];
   const ranges = acquisitions(data, leaveDate)
     .map((b) => ({ symbol: b.symbol, from: addDays(b.date, -WASH_SALE_DAYS), to: addDays(b.date, WASH_SALE_DAYS) }))
     .sort((a, b) => (a.symbol !== b.symbol ? (a.symbol < b.symbol ? -1 : 1) : a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
@@ -890,7 +898,8 @@ export function washWindows(data: { awards: readonly Award[]; offerings: readonl
 }
 
 /**
- * Possible wash sales, by sale id. A flag only: the loss is not disallowed and no basis is adjusted.
+ * Possible wash sales (US rules only; none under tax rules "none"), by sale id. A flag only: the loss is not
+ * disallowed and no basis is adjusted.
  * A sale counts when its price is below the lot's cost; any other vest or purchase of the symbol (received
  * or expected, not skipped, not after the leave date) within 30 days of the sale date makes it one, unless
  * all of its shares went in the same sale (shares sold in the loss sale are not replacement shares).
@@ -901,7 +910,9 @@ export function washSales(
   sales: readonly SaleEvent[],
   data: { awards: readonly Award[]; offerings: readonly EsppOffering[] },
   leaveDate?: ISODate | null,
+  rules: TaxRules = "us",
 ): Map<string, WashSaleFlag> {
+  if (rules !== "us") return new Map();
   const buys = acquisitions(data, leaveDate);
   const byKey = new Map(lots.map((l) => [l.key, l]));
   const out = new Map<string, WashSaleFlag>();

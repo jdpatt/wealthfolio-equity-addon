@@ -22,12 +22,14 @@ import {
   TabsContent,
   TabsList,
   TabsTrigger,
+  useLocalizationSettings,
 } from "@wealthfolio/ui";
 import { applyAllocation, applySplit, attachActivity, buildTaxSnapshot, coverSales, detachActivity, setCoverActivity, setNotTracked, toActivityBasis, yearOf, DEFAULT_SETTINGS, type ActivityPlanRow, type Award, type EsppOffering, type Settings, type StockSplit, wealthfolioTickers } from "equity-core";
 import { logDeliveries } from "../activities";
 import { collectSymbols, type Runtime } from "../runtime";
 import type { PriceMap } from "../prices";
-import { awardLabel, describeError, fmvFor, needsInput, type PricingCtx } from "../viewModel";
+import { setFormat } from "../format";
+import { awardLabel, currencyFor, describeError, fmvFor, needsInput, trackedCurrencies, type PricingCtx } from "../viewModel";
 import { AwardDialog } from "./AwardDialog";
 import { AwardsTab } from "./AwardsTab";
 import { EsppDialog } from "./EsppDialog";
@@ -276,13 +278,30 @@ export function App({ runtime }: { runtime: Runtime }) {
     () =>
       data && pricing
         ? (year: number) =>
-            JSON.stringify(buildTaxSnapshot({ awards: data.awards, offerings: data.offerings, sales: data.sales, settings: data.settings, year, today, priceOn: (symbol, date) => fmvFor(symbol, date, pricing).fmv }), null, 2)
+            JSON.stringify(
+              buildTaxSnapshot({
+                awards: data.awards,
+                offerings: data.offerings,
+                sales: data.sales,
+                settings: data.settings,
+                year,
+                today,
+                priceOn: (symbol, date) => fmvFor(symbol, date, pricing).fmv,
+                currencyOf: (symbol) => currencyFor(symbol, pricing),
+              }),
+              null,
+              2,
+            )
         : null,
     [data, pricing, today],
   );
   const openSettings = useCallback(() => setSettingsOpen(true), []);
   const sync = useSync({ data, pricing, today, actions, runtime, openSettings });
   const notices = data ? Object.values(prices).filter((p) => p.notice) : [];
+  // Amounts show in the tracked symbols' currency, in Wealthfolio's formatting locale. Set before any child renders.
+  const { locale } = useLocalizationSettings();
+  const currencies = useMemo(() => (data && pricing ? trackedCurrencies(data, pricing) : []), [data, pricing]);
+  setFormat(locale, currencies[0]);
 
   const headerActions = (
     <>
@@ -351,6 +370,11 @@ export function App({ runtime }: { runtime: Runtime }) {
             {p.notice}
           </Notice>
         ))}
+        {currencies.length > 1 ? (
+          <Notice kind="warning">
+            Your symbols are priced in different currencies ({currencies.join(", ")}). Amounts show in {currencies[0]}, and totals add them without converting.
+          </Notice>
+        ) : null}
         {!data || !pricing ? (
           error ? null : <div role="status">Loading...</div>
         ) : (
@@ -392,6 +416,7 @@ export function App({ runtime }: { runtime: Runtime }) {
             open={esppDlg.open}
             offering={esppDlg.offering}
             defaultLookback={data.settings.esppLookback}
+            usRules={data.settings.taxRules === "us"}
             today={today}
             onClose={() => setEsppDlg((d) => ({ ...d, open: false }))}
             onSave={actions.saveOffering}

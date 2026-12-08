@@ -24,8 +24,11 @@ export interface KeyValueStore {
 }
 
 export const DEFAULT_MAX_VALUE_BYTES = 250_000;
-/** 2 (0.6.0): withholding split into federal, state and other; schema 1 data is migrated on read. */
-export const CURRENT_SCHEMA_VERSION = 2;
+/**
+ * 2 (0.6.0): withholding split into federal, state and other. 3 (0.8.0): those buckets renamed to income tax,
+ * regional tax and social. Older data is migrated on read.
+ */
+export const CURRENT_SCHEMA_VERSION = 3;
 export const EXPORT_FORMAT = "equity-core-export";
 const KEY_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 const ID_RE = /^[A-Za-z0-9_.-]{1,64}$/; // no ':' so ids cannot collide with key structure
@@ -553,20 +556,48 @@ export function normalizeSettings(raw: unknown): Settings {
   const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const known = Object.entries(o).filter(([k]) => Object.hasOwn(DEFAULT_SETTINGS, k));
   const out = { ...DEFAULT_SETTINGS, ...Object.fromEntries(known) } as Settings;
-  // Schema 1 had one election; it moves to federal, to be split by the owner.
+  // Schema 1 had one election; it moves to income tax, to be split by the owner.
   if (o["withholding"] === undefined && typeof o["withholdElectionPct"] === "number") out.withholding = legacySplit(o["withholdElectionPct"]);
+  else out.withholding = { ...DEFAULT_SETTINGS.withholding, ...renameSplit(out.withholding) };
+  if (out.taxRules !== "us" && out.taxRules !== "none") out.taxRules = DEFAULT_SETTINGS.taxRules;
+  out.withholdingLabels = stringRecord(out.withholdingLabels);
+  out.manualCurrencies = stringRecord(out.manualCurrencies);
   return out;
 }
 
-const legacySplit = (pct: number): WithholdingSplit => ({ federalPct: pct, statePct: 0, otherPct: 0 });
+/** The string values of a plain object, else an empty record. */
+function stringRecord<T extends Record<string, string>>(v: unknown): T {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return {} as T;
+  return Object.fromEntries(Object.entries(v).filter(([, x]) => typeof x === "string")) as T;
+}
+
+const legacySplit = (pct: number): WithholdingSplit => ({ incomeTaxPct: pct, regionalTaxPct: 0, socialPct: 0 });
+
+/** Schema 2 bucket names, and the schema 3 names they became. */
+const SCHEMA2_BUCKETS: Record<string, keyof WithholdingSplit> = { federalPct: "incomeTaxPct", statePct: "regionalTaxPct", otherPct: "socialPct" };
+
+/** A schema 2 split (or partial override) with its buckets renamed; a schema 3 one comes back unchanged. */
+function renameSplit<T extends Partial<WithholdingSplit>>(split: T): T {
+  if (!split || typeof split !== "object" || !Object.keys(split).some((k) => Object.hasOwn(SCHEMA2_BUCKETS, k))) return split;
+  return Object.fromEntries(Object.entries(split).map(([k, v]) => [SCHEMA2_BUCKETS[k] ?? k, v])) as T;
+}
 
 /**
- * Migrates a schema 1 award: its single election override becomes a full override with the whole election
- * as federal, so the total (and the withheld shares) stay the same.
+ * Migrates an award to schema 3. Schema 1: its single election override becomes a full override with the
+ * whole election as income tax, so the total (and the withheld shares) stay the same. Schema 2: the award's
+ * override and each recorded vest's split get the new bucket names.
  */
 export function normalizeAward(award: Award): Award {
   const legacy = (award as Award & { withholdElectionPct?: unknown }).withholdElectionPct;
-  if (legacy === undefined) return award;
-  const { withholdElectionPct: _drop, ...rest } = award as Award & { withholdElectionPct?: unknown };
-  return typeof legacy === "number" && rest.withholding === undefined ? { ...rest, withholding: legacySplit(legacy) } : rest;
+  let out = award;
+  if (legacy !== undefined) {
+    const { withholdElectionPct: _drop, ...rest } = award as Award & { withholdElectionPct?: unknown };
+    out = typeof legacy === "number" && rest.withholding === undefined ? { ...rest, withholding: legacySplit(legacy) } : rest;
+  }
+  const withholding = out.withholding && renameSplit(out.withholding);
+  const vests = out.vests.map((v) => {
+    const w = v.withholding && renameSplit(v.withholding);
+    return w === v.withholding ? v : { ...v, withholding: w };
+  });
+  return withholding !== out.withholding || vests.some((v, i) => v !== out.vests[i]) ? { ...out, withholding, vests } : out;
 }

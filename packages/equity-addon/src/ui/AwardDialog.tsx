@@ -3,7 +3,6 @@ import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogH
 import type { Award } from "equity-core";
 import { fmtShares } from "../format";
 import {
-  WITHHOLDING_BUCKETS,
   awardToForm,
   describeError,
   emptyAwardForm,
@@ -15,6 +14,7 @@ import {
   parseNumber,
   percentPerVest,
   vestsForPercent,
+  withholdingBuckets,
   scheduleDifference,
   type AwardForm,
   type PricingCtx,
@@ -109,7 +109,7 @@ function AwardFormBody({ award, pricing, onClose, onSave }: { award: Award | nul
       <fieldset className="space-y-2">
         <legend className="text-sm font-semibold">Withholding override (%)</legend>
         <div className="grid gap-3 sm:grid-cols-3">
-          {WITHHOLDING_BUCKETS.map((b) => (
+          {withholdingBuckets(pricing.settings).map((b) => (
             <Field
               key={b.key}
               label={b.name}

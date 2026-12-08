@@ -10,7 +10,9 @@ export interface AccountLite {
   id: string;
 }
 export interface HoldingLite {
-  instrument?: { id: string; symbol: string } | null;
+  instrument?: { id: string; symbol: string; name?: string | null } | null;
+  /** Currency of the holding's quotes. */
+  localCurrency?: string | null;
 }
 export interface HostQuote {
   timestamp: string;
@@ -43,6 +45,10 @@ export interface RawSymbolData {
   cachedAt: string | null;
   /** Cached history kept as a last resort when the symbol is cleanly missing and no manual price exists. */
   cachedQuotes: Quote[];
+  /** Currency of the quotes (live or cached), from the Wealthfolio holding; null when unknown. */
+  currency: string | null;
+  /** Instrument name from the Wealthfolio holding (live or cached); null when unknown. */
+  name?: string | null;
 }
 
 export type PriceSource = "quote" | "cache" | "manual" | "none";
@@ -54,6 +60,10 @@ export interface SymbolPrice {
   current: PriceResolution;
   notice: string | null;
   assetId: string | null;
+  /** Currency of the quotes; null for a manual price or no price (Settings.manualCurrencies covers those). */
+  currency: string | null;
+  /** Instrument name from the Wealthfolio holding; null when unknown. */
+  name: string | null;
 }
 
 export const normSymbol = (s: string): string => s.trim().toUpperCase();
@@ -67,20 +77,22 @@ export function mapHostQuotes(rows: readonly HostQuote[]): Quote[] {
   return sortQuotes(mapped);
 }
 
-/** Scans every account's holdings once; returns instrument ids by upper-cased symbol. */
+/** Scans every account's holdings once; returns instrument ids and quote currencies by upper-cased symbol. */
 export async function findInstrumentIds(
   deps: Pick<PriceDeps, "accounts" | "portfolio" | "log">,
   symbols: readonly string[],
-): Promise<{ ids: Map<string, string>; failed: boolean }> {
+): Promise<{ ids: Map<string, string>; currencies: Map<string, string>; names: Map<string, string>; failed: boolean }> {
   const wanted = new Set(symbols.map(normSymbol));
   const ids = new Map<string, string>();
+  const currencies = new Map<string, string>();
+  const names = new Map<string, string>();
   let failed = false;
   let accounts: AccountLite[];
   try {
     accounts = await deps.accounts.getAll();
   } catch (e) {
     deps.log?.(`accounts.getAll failed: ${String(e)}`);
-    return { ids, failed: true };
+    return { ids, currencies, names, failed: true };
   }
   for (const a of accounts) {
     let holdings: HoldingLite[];
@@ -94,19 +106,23 @@ export async function findInstrumentIds(
     for (const h of holdings) {
       const inst = h.instrument;
       const sym = inst?.symbol ? normSymbol(inst.symbol) : "";
-      if (inst && sym && wanted.has(sym) && !ids.has(sym)) ids.set(sym, inst.id);
+      if (inst && sym && wanted.has(sym) && !ids.has(sym)) {
+        ids.set(sym, inst.id);
+        if (h.localCurrency) currencies.set(sym, h.localCurrency.toUpperCase());
+        if (inst.name?.trim()) names.set(sym, inst.name.trim());
+      }
     }
   }
-  return { ids, failed };
+  return { ids, currencies, names, failed };
 }
 
-type CachedEntry = PriceCache["prices"][string] & { assetId?: string; history?: Quote[] };
+type CachedEntry = PriceCache["prices"][string] & { assetId?: string; history?: Quote[]; currency?: string; name?: string };
 
-function cachedHistory(cache: PriceCache | null, symbol: string): { quotes: Quote[]; assetId: string | null } | null {
+function cachedHistory(cache: PriceCache | null, symbol: string): { quotes: Quote[]; assetId: string | null; currency: string | null; name: string | null } | null {
   const e = cache?.prices?.[symbol] as CachedEntry | undefined;
   if (!e) return null;
   const quotes = Array.isArray(e.history) && e.history.length ? sortQuotes(e.history) : e.asOf ? sortQuotes([{ date: e.asOf, close: e.price }]) : [];
-  return quotes.length ? { quotes, assetId: e.assetId ?? null } : null;
+  return quotes.length ? { quotes, assetId: e.assetId ?? null, currency: typeof e.currency === "string" ? e.currency : null, name: typeof e.name === "string" ? e.name : null } : null;
 }
 
 /** Fetches raw data for each symbol, using live quotes where possible and the cache as fallback. */
@@ -116,11 +132,15 @@ export async function fetchRawPrices(deps: PriceDeps, symbols: readonly string[]
   if (!syms.length) return out;
   // A symbol is looked up by its Wealthfolio tickers (current first), then by itself.
   const lookFor = (s: string) => [...(Object.entries(tickers).find(([k]) => normSymbol(k) === s)?.[1] ?? []).map(normSymbol), s];
-  const { ids: byTicker, failed: holdingsFailed } = await findInstrumentIds(deps, syms.flatMap(lookFor));
+  const { ids: byTicker, currencies: currencyByTicker, names: nameByTicker, failed: holdingsFailed } = await findInstrumentIds(deps, syms.flatMap(lookFor));
   const ids = new Map<string, string>();
+  const currencies = new Map<string, string>();
+  const names = new Map<string, string>();
   for (const s of syms) {
     const hit = lookFor(s).find((t) => byTicker.has(t));
     if (hit) ids.set(s, byTicker.get(hit)!);
+    if (hit && currencyByTicker.has(hit)) currencies.set(s, currencyByTicker.get(hit)!);
+    if (hit && nameByTicker.has(hit)) names.set(s, nameByTicker.get(hit)!);
   }
   let cache: PriceCache | null = null;
   try {
@@ -144,9 +164,11 @@ export async function fetchRawPrices(deps: PriceDeps, symbols: readonly string[]
       }
     }
     if (quotes.length) {
-      out[symbol] = { symbol, assetId, quotes, status: "live", lookupFailed: false, cachedAt: null, cachedQuotes: [] };
+      const currency = currencies.get(symbol) ?? null;
+      const name = names.get(symbol) ?? null;
+      out[symbol] = { symbol, assetId, quotes, status: "live", lookupFailed: false, cachedAt: null, cachedQuotes: [], currency, name };
       const last = quotes[quotes.length - 1]!;
-      fresh[symbol] = { price: last.close, asOf: last.date, assetId: assetId!, history: quotes.slice(-HISTORY_CACHE_CAP) };
+      fresh[symbol] = { price: last.close, asOf: last.date, assetId: assetId!, history: quotes.slice(-HISTORY_CACHE_CAP), ...(currency ? { currency } : {}), ...(name ? { name } : {}) };
       continue;
     }
     const lookupFailed = historyFailed || (!assetId && holdingsFailed);
@@ -155,8 +177,8 @@ export async function fetchRawPrices(deps: PriceDeps, symbols: readonly string[]
     // A clean "not held / empty history" prefers the manual price (see resolveSymbolPrice).
     out[symbol] =
       cached && lookupFailed
-        ? { symbol, assetId: assetId ?? cached.assetId, quotes: cached.quotes, status: "cache", lookupFailed, cachedAt, cachedQuotes: cached.quotes }
-        : { symbol, assetId, quotes: [], status: "missing", lookupFailed, cachedAt, cachedQuotes: cached?.quotes ?? [] };
+        ? { symbol, assetId: assetId ?? cached.assetId, quotes: cached.quotes, status: "cache", lookupFailed, cachedAt, cachedQuotes: cached.quotes, currency: currencies.get(symbol) ?? cached.currency, name: names.get(symbol) ?? cached.name }
+        : { symbol, assetId, quotes: [], status: "missing", lookupFailed, cachedAt, cachedQuotes: cached?.quotes ?? [], currency: currencies.get(symbol) ?? cached?.currency ?? null, name: names.get(symbol) ?? cached?.name ?? null };
   }
 
   if (Object.keys(fresh).length) {
@@ -177,7 +199,7 @@ const from = (at: string | null) => (at ? ` from ${at.slice(0, 10)}` : "");
 /** Combines raw data with the manual per-symbol price into what the UI uses. */
 export function resolveSymbolPrice(raw: RawSymbolData, manualPrice: number | null | undefined): SymbolPrice {
   const manual = manualPrice != null && Number.isFinite(manualPrice) && manualPrice >= 0 ? manualPrice : null;
-  const base = { symbol: raw.symbol, assetId: raw.assetId };
+  const base = { symbol: raw.symbol, assetId: raw.assetId, currency: raw.currency ?? null, name: raw.name ?? null };
   if (raw.status === "live") {
     return { ...base, quotes: raw.quotes, source: "quote", current: resolveCurrentPrice(raw.quotes, manual), notice: null };
   }
@@ -193,6 +215,7 @@ export function resolveSymbolPrice(raw: RawSymbolData, manualPrice: number | nul
   if (manual !== null) {
     return {
       ...base,
+      currency: null,
       quotes: [],
       source: "manual",
       current: resolveCurrentPrice([], manual),

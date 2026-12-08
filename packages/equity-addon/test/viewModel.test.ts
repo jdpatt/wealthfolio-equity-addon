@@ -10,7 +10,12 @@ import {
   awardToForm,
   cumulativeSeries,
   equityPosition,
+  currencyFor,
   esppRows,
+  trackedCurrencies,
+  symbolQuote,
+  vestIncomeByYear,
+  withholdingBuckets,
   esppStatus,
   expectedPurchases,
   groupByMonth,
@@ -46,6 +51,8 @@ const TODAY = "2026-12-02";
 const prices: PriceMap = {
   ACME: {
     symbol: "ACME",
+    currency: "USD",
+    name: "Acme Corp",
     quotes: [
       { date: "2026-10-30", close: 40 },
       { date: "2026-11-30", close: 44 },
@@ -128,7 +135,7 @@ describe("award form", () => {
   it("builds an award with forecast vests priced from quotes, sorted, scanned and election-aware", () => {
     const form = {
       ...base(),
-      withholding: { federalPct: "22", statePct: "8", otherPct: "" },
+      withholding: { incomeTaxPct: "22", regionalTaxPct: "8", socialPct: "" },
       rows: [
         { id: "v2", vestDate: "2027-03-01", shares: "50" },
         { id: "v1", vestDate: "2026-11-30", shares: "50" },
@@ -139,8 +146,8 @@ describe("award form", () => {
     const a = r.value!;
     expect(a.symbol).toBe("ACME");
     expect(a.id).toBe("award-acme-id");
-    expect(a.withholding).toEqual({ federalPct: 22, statePct: 8 }); // blank "other" uses the global one
-    expect(awardToForm(a).withholding).toEqual({ federalPct: "22", statePct: "8", otherPct: "" });
+    expect(a.withholding).toEqual({ incomeTaxPct: 22, regionalTaxPct: 8 }); // blank "other" uses the global one
+    expect(awardToForm(a).withholding).toEqual({ incomeTaxPct: "22", regionalTaxPct: "8", socialPct: "" });
     expect(a.vests.map((v) => v.id)).toEqual(["v1", "v2"]);
     expect(a.vests[0]).toMatchObject({ status: "awaiting-confirmation", estFmv: 44, estSharesWithheld: 15, estNetShares: 35 });
     expect(a.vests[1]!.status).toBe("forecast");
@@ -161,13 +168,13 @@ describe("award form", () => {
   });
 
   it("validates fields", () => {
-    const r = formToAward({ ...emptyAwardForm(), withholding: { federalPct: "200", statePct: "", otherPct: "" }, rows: [{ id: "v", vestDate: "bad", shares: "-1" }] }, null, ctx());
+    const r = formToAward({ ...emptyAwardForm(), withholding: { incomeTaxPct: "200", regionalTaxPct: "", socialPct: "" }, rows: [{ id: "v", vestDate: "bad", shares: "-1" }] }, null, ctx());
     expect(r.value).toBeUndefined();
     expect(r.errors.join("|")).toMatch(/Symbol is required/);
     expect(r.errors.join("|")).toMatch(/Grant date/);
     expect(r.errors.join("|")).toMatch(/Total shares/);
     expect(r.errors.join("|")).toMatch(/Federal withholding must be between 0 and 100/);
-    const over = formToAward({ ...base(), withholding: { federalPct: "60", statePct: "", otherPct: "45" }, rows: [] }, null, ctx());
+    const over = formToAward({ ...base(), withholding: { incomeTaxPct: "60", regionalTaxPct: "", socialPct: "45" }, rows: [] }, null, ctx());
     expect(over.errors).toEqual(["Total withholding must be 100% or less."]);
     expect("withholding" in formToAward({ ...base(), rows: [] }, null, ctx()).value!).toBe(false);
     expect(r.errors.join("|")).toMatch(/Vest 1: date/);
@@ -277,22 +284,22 @@ describe("awardLabel", () => {
 });
 
 describe("withholding split", () => {
-  const s = { ...DEFAULT_SETTINGS, withholding: { federalPct: 22, statePct: 4.5, otherPct: 7.65 } };
+  const s = { ...DEFAULT_SETTINGS, withholding: { incomeTaxPct: 22, regionalTaxPct: 4.5, socialPct: 7.65 } };
   it("the election is the sum of the award's split, each bucket overridable", () => {
     expect(electionFor(mkAward({ id: "a", vests: [] }), s)).toBe(34.15);
-    expect(withholdingFor(mkAward({ id: "a", vests: [], withholding: { federalPct: 37 } }), s)).toEqual({ federalPct: 37, statePct: 4.5, otherPct: 7.65 });
+    expect(withholdingFor(mkAward({ id: "a", vests: [], withholding: { incomeTaxPct: 37 } }), s)).toEqual({ incomeTaxPct: 37, regionalTaxPct: 4.5, socialPct: 7.65 });
   });
   it("parses every bucket when blanks are not allowed", () => {
-    expect(parseWithholding({ federalPct: "22", statePct: "4.5", otherPct: "7.65" }, false)).toEqual({ value: { federalPct: 22, statePct: 4.5, otherPct: 7.65 }, errors: [] });
-    expect(parseWithholding({ federalPct: "22", statePct: "", otherPct: "x" }, false).errors).toEqual(["State withholding must be between 0 and 100.", "Other withholding must be between 0 and 100."]);
+    expect(parseWithholding({ incomeTaxPct: "22", regionalTaxPct: "4.5", socialPct: "7.65" }, withholdingBuckets(DEFAULT_SETTINGS), false)).toEqual({ value: { incomeTaxPct: 22, regionalTaxPct: 4.5, socialPct: 7.65 }, errors: [] });
+    expect(parseWithholding({ incomeTaxPct: "22", regionalTaxPct: "", socialPct: "x" }, withholdingBuckets(DEFAULT_SETTINGS), false).errors).toEqual(["State withholding must be between 0 and 100.", "Other withholding must be between 0 and 100."]);
   });
 });
 
 describe("vestRow", () => {
   it("uses the per-award election override and the rounding rule", () => {
     const v = mkVest("a", "2027-03-01");
-    expect(vestRow(mkAward({ id: "a", vests: [v], withholding: { federalPct: 20, statePct: 5.5 } }), v, ctx({ roundingRule: "floor" })).withheld).toBe(25);
-    expect(vestRow(mkAward({ id: "a", vests: [v], withholding: { otherPct: 3.5 } }), v, ctx({ roundingRule: "ceil" })).withheld).toBe(26);
+    expect(vestRow(mkAward({ id: "a", vests: [v], withholding: { incomeTaxPct: 20, regionalTaxPct: 5.5 } }), v, ctx({ roundingRule: "floor" })).withheld).toBe(25);
+    expect(vestRow(mkAward({ id: "a", vests: [v], withholding: { socialPct: 3.5 } }), v, ctx({ roundingRule: "ceil" })).withheld).toBe(26);
   });
   it("gives null values when no price exists", () => {
     const v = mkVest("a", "2027-03-01");
@@ -330,7 +337,7 @@ describe("equityPosition (owned vs unvested)", () => {
     expect(p.unvested).toEqual({ shares: 100 + 50 + 100 + 100 + 30 + 50, value: 430 * 44 });
     expect(p.total.shares).toBe(93 + 430);
     expect(p.total.value).toBe(4092 + 18920);
-    expect(p.prices).toEqual([{ symbol: "ACME", price: 44 }]);
+    expect(p.prices.map(({ symbol, price }) => ({ symbol, price }))).toEqual([{ symbol: "ACME", price: 44 }]);
     expect(p.awaitingCount).toBe(1);
     expect(p.excludedAfterLeave).toBe(0);
   });
@@ -344,7 +351,7 @@ describe("equityPosition (owned vs unvested)", () => {
     expect(p.unvested.value).toBeNull();
     expect(p.owned.value).toBe(3432);
     expect(p.total.value).toBeNull();
-    expect(p.prices).toContainEqual({ symbol: "NOPE", price: null });
+    expect(p.prices.map(({ symbol, price }) => ({ symbol, price }))).toContainEqual({ symbol: "NOPE", price: null });
   });
   it("owned subtracts shares of mapped sales", () => {
     const rsuLot = awardA.vests.find((v) => v.status === "confirmed")!;
@@ -500,10 +507,14 @@ describe("esppStatus and esppRows", () => {
     expect(rows.map((r) => r.purchase.id)).toEqual(["p2", "p1", "p3"]); // newest purchase first
     const p1 = rows.find((r) => r.purchase.id === "p1")!;
     expect(p1).toMatchObject({ currentValue: 440, gain: 100, qualifyingDate: "2027-05-01" });
-    expect(p1.status.label).toBe("Not yet (150 days)");
+    expect(p1.status!.label).toBe("Not yet (150 days)");
     const p3 = rows.find((r) => r.purchase.id === "p3")!;
     expect(p3.qualifyingDate).toBe("2026-11-02");
-    expect(p3.status.qualified).toBe(true);
+    expect(p3.status!.qualified).toBe(true);
+  });
+  it("has no qualifying date or status under tax rules none", () => {
+    const { rows } = esppRows([offeringX], ctx({ taxRules: "none" }));
+    expect(rows.every((r) => r.qualifyingDate === null && r.status === null)).toBe(true);
   });
   it("keeps expected purchases after the leave date but flags them; drops skipped; null value without price", () => {
     const withSkip: EsppOffering = { ...offeringX, purchases: [...offeringX.purchases, { ...offeringX.purchases[0]!, id: "p4", status: "skipped" }] };
@@ -561,12 +572,71 @@ describe("ESPP form", () => {
   });
 });
 
+describe("vestIncomeByYear", () => {
+  const award = mkAward({
+    id: "inc",
+    vests: [
+      confirmed("old", "2023-06-15", 100, 30), // more than two years back: left out
+      confirmed("r", "2024-06-15", 100, 30), // recorded: 100 x 40
+      { ...mkVest("s", "2025-03-01", 50, "skipped") },
+      mkVest("p", "2026-11-30", 5, "awaiting-confirmation"), // past, not recorded: close 44
+      mkVest("f", "2027-03-01", 10, "forecast"), // future: current price 44
+      mkVest("l", "2028-03-01", 10, "forecast"), // after the leave date: kept apart
+    ],
+  });
+  it("sums recorded, estimated and after-leave income per year from two years back, keeping empty years between", () => {
+    expect(vestIncomeByYear([award], ctx({ leaveDate: "2027-12-31" }))).toEqual([
+      { year: 2024, recorded: 4000, estimated: 0, afterLeave: 0, vests: 1, unpriced: 0 },
+      { year: 2025, recorded: 0, estimated: 0, afterLeave: 0, vests: 0, unpriced: 0 },
+      { year: 2026, recorded: 0, estimated: 220, afterLeave: 0, vests: 1, unpriced: 0 },
+      { year: 2027, recorded: 0, estimated: 440, afterLeave: 0, vests: 1, unpriced: 0 },
+      { year: 2028, recorded: 0, estimated: 0, afterLeave: 440, vests: 1, unpriced: 0 },
+    ]);
+  });
+  it("counts vests with no price, and is empty without vests", () => {
+    const noPrice = { ...ctx(), prices: {} };
+    expect(vestIncomeByYear([award], noPrice).find((y) => y.year === 2027)).toMatchObject({ estimated: 0, vests: 1, unpriced: 1 });
+    expect(vestIncomeByYear([], ctx())).toEqual([]);
+  });
+});
+
+describe("symbolQuote", () => {
+  it("gives name, price, currency and the change since the previous quote", () => {
+    const q = symbolQuote("ACME", ctx());
+    expect(q).toMatchObject({ symbol: "ACME", name: "Acme Corp", price: 44, currency: "USD", change: 4 });
+    expect(q.changePct).toBeCloseTo(0.1, 10);
+  });
+  it("has no change for a manual price", () => {
+    expect(symbolQuote("BETA", ctx({ manualPrices: { BETA: 10 } }))).toMatchObject({ price: 10, change: null, changePct: null, name: null });
+  });
+});
+
+describe("withholdingBuckets", () => {
+  it("names the buckets by the tax rules, unless Settings names them", () => {
+    expect(withholdingBuckets(DEFAULT_SETTINGS).map((b) => b.name)).toEqual(["Federal", "State", "Other"]);
+    expect(withholdingBuckets({ taxRules: "none", withholdingLabels: { incomeTax: "PAYE", social: " " } }).map((b) => b.name)).toEqual(["PAYE", "Regional", "Social"]);
+    expect(parseWithholding({ incomeTaxPct: "x", regionalTaxPct: "0", socialPct: "0" }, withholdingBuckets({ taxRules: "none", withholdingLabels: { incomeTax: "PAYE" } }), false).errors).toEqual([
+      "PAYE withholding must be between 0 and 100.",
+    ]);
+  });
+});
+
+describe("currencies", () => {
+  it("uses the holding's currency for quoted symbols and Settings for manual prices", () => {
+    const c = ctx({ manualCurrencies: { beta: "eur" } });
+    expect([currencyFor("acme", c), currencyFor("BETA", c), currencyFor("NONE", c)]).toEqual(["USD", "EUR", null]);
+    const priced = { ...c, prices: { ...prices, ACME: { ...prices.ACME!, currency: "CAD" } } };
+    const data = { awards: [{ id: "a", symbol: "ACME" }, { id: "b", symbol: "BETA" }, { id: "c", symbol: "ACME" }] as Award[], offerings: [] };
+    expect(trackedCurrencies(data, priced)).toEqual(["CAD", "EUR"]);
+  });
+});
+
 describe("previewImport", () => {
   it("counts a valid export", async () => {
     const repo = new EquityRepository(makeKv(new MemoryStorage()), { addonId: "equity-comp" });
     await repo.saveAward({ id: "a", symbol: "X", grantDate: "2026-01-01", totalShares: 2, notes: "", vests: [{ id: "v", vestDate: "2027-01-01", shares: 2, status: "forecast", estFmv: 1, estSharesWithheld: 0, estNetShares: 2, activityIds: [] }] });
     const p = previewImport(await repo.exportJson());
-    expect(p).toMatchObject({ ok: true, awards: 1, vests: 1, offerings: 0, purchases: 0, sales: 0, hasSettings: false, schemaVersion: 2 });
+    expect(p).toMatchObject({ ok: true, awards: 1, vests: 1, offerings: 0, purchases: 0, sales: 0, hasSettings: false, schemaVersion: 3 });
   });
   it("rejects bad input with a reason", () => {
     expect(previewImport("{").error).toMatch(/not valid JSON/);

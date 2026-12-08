@@ -281,6 +281,17 @@ describe("mapSales and lotSummary", () => {
     expect(p1.inWealthfolio).toBe(false);
     expect(lotSummary(LOTS, [], () => null, "2025-12-01")[0]!.unrealizedGain).toBeNull();
   });
+  it("under tax rules none: no long-term or qualifying dates, and ESPP income is the purchase discount", () => {
+    const sales = [
+      ...linked,
+      ...applyAllocation(act("e1", "SELL", "2025-01-15", 40, 50), [{ lotKey: "espp:p1", shares: 40 }]),
+    ];
+    const by = new Map(lotSummary(LOTS, sales, () => 100, "2025-12-01", "none").map((r) => [r.lot.key, r]));
+    const b1 = by.get("rsu:b1")!;
+    expect([b1.longTermDate, b1.qualifyingDate, b1.daysToNextMilestone]).toEqual([undefined, undefined, null]);
+    const p1 = by.get("espp:p1")!;
+    expect([p1.realizedGain, p1.realizedOrdinary, p1.qualifyingDate, p1.daysToNextMilestone]).toEqual([1320, 520, undefined, null]);
+  });
 });
 
 describe("properties", () => {
@@ -533,6 +544,10 @@ describe("washSales", () => {
     // Part of b1 left after the sale: still a possible wash sale.
     const part = [both[0]!, { ...both[1]!, shares: 20 }];
     expect(flags(part).get("s1")).toMatchObject({ acquired: "2025-06-15", source: "award g2" });
+  });
+  it("flags nothing under tax rules none", () => {
+    expect(washSales(LOTS, [sale("s1", "a2", "2025-07-01", 45)], { awards: AWARDS, offerings: OFFERINGS }, null, "none").size).toBe(0);
+    expect(washWindows({ awards: AWARDS, offerings: OFFERINGS }, null, "none")).toEqual([]);
   });
   it("does not flag a gain, a move, or the sold lot's own vest", () => {
     const a1Only: Award[] = [{ ...AWARDS[0]!, vests: [AWARDS[0]!.vests[0]!] }];

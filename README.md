@@ -9,11 +9,12 @@ A Wealthfolio addon that tracks RSU awards and ESPP purchases, and forecasts wha
   <img src="docs/wealthfolio-equity.png" alt="Example" width="75%">
 </div>
 
-- Overview: owned vs unvested shares (donut and breakdown), next vest, coming up, and a future-vesting chart.
+- Overview: owned vs unvested shares (donut and breakdown), next vest, coming up, vest income by year (recorded and estimated), and a future-vesting chart.
 - Awards: vesting schedules per award, a month-grouped table, and a stepped chart of unvested shares or value.
 - ESPP: offerings and purchases with subscription price, purchase FMV, purchase price, amount paid and qualifying status.
 - Needs-input prompts for vests whose date has passed: record actuals, snooze 7 days, or skip. The sidebar shows "Equity (N)".
-- Withholding split into federal, state and other (Social Security, Medicare...) percents: global, with a per-award override of any of them, and kept with each recorded vest. The election is their sum. Share rounding.
+- Withholding split into three percents, income tax, regional tax and social (US: federal, state and other, such as Social Security and Medicare), with names you can change: global, with a per-award override of any of them, and kept with each recorded vest. The election is their sum. Share rounding.
+- Works outside the US: amounts in your stock's currency and dates and numbers in Wealthfolio's format, and a tax rules setting that turns off the US-only rules (see [Outside the US](#outside-the-us)).
 - Manual prices for symbols you do not hold, and a leave date that drops later events.
 - JSON export and import with a preview.
 - Tax snapshot: one year's RSU vests (recorded and upcoming) and ESPP sales as JSON for a tax tool.
@@ -40,7 +41,17 @@ A stock split you add to the equity account in Wealthfolio is handled automatica
 
 A sale below the lot's cost within 30 days of another vest or ESPP purchase of the same symbol (received or still expected) is marked "Possible wash sale" (a vest or purchase whose shares all went in the same sale doesn't count). It is only a flag; the loss and cost basis are not adjusted.
 
-Settings: leave date, withholding split (federal, state, other) and rounding, whether your employer withholds shares or sells to cover, manual prices, the ticker(s) Wealthfolio uses for each symbol (current first, for a renamed stock), ESPP defaults, equity account (where your shares arrive; an active account in transactions mode) and how many days around a vest or purchase to look for its deposit. Applied stock splits, with Undo. Data: export, tax snapshot, import with preview, repair index.
+Settings: tax rules (United States or other) and the names of the withholding buckets, leave date, withholding split and rounding, whether your employer withholds shares or sells to cover, manual prices (with their currency), the ticker(s) Wealthfolio uses for each symbol (current first, for a renamed stock), ESPP defaults, equity account (where your shares arrive; an active account in transactions mode) and how many days around a vest or purchase to look for its deposit. Applied stock splits, with Undo. Data: export, tax snapshot, import with preview, repair index.
+
+## Outside the US
+
+The addon tracks awards, purchases, vests, sales and withholding the same way wherever you are. Three things adapt:
+
+- **Tax rules** (Settings): *United States* adds ESPP qualifying dates and the qualifying/disqualifying income split, long-term dates (more than a year) and possible wash sale flags (30 days). *Other* turns all of these off; an ESPP sale's income is then its purchase discount (purchase FMV minus the price you paid), and the rest is gain.
+- **Withholding names**: the three buckets default to Federal, State and Other under US rules and Income tax, Regional and Social otherwise. Rename them in Settings to match your payslip.
+- **Currency and format**: amounts show in the currency of your stock's Wealthfolio holding (or the currency you give a manual price), and numbers and dates follow Wealthfolio's formatting settings. Nothing is converted: if your symbols use different currencies, the Overview says so and totals add them as they are.
+
+The UI is in English.
 
 ## Privacy and permissions
 
@@ -63,7 +74,7 @@ Writes happen only when you click and confirm: Log adds a transfer in of shares 
 
 - The current price is the newest quote of a held symbol, else your manual price.
 - Unvested and future shares are valued at today's price, as a broker's equity page does. There is no price forecast.
-- Withheld shares are rounded from your election percent (federal + state + other); net shares are the rest.
+- Withheld shares are rounded from your election percent (the sum of the three buckets); net shares are the rest.
 - ESPP purchase price is the discounted lower of subscription price and purchase FMV (with lookback).
 
 Full rules: [docs/MODEL.md](docs/MODEL.md).

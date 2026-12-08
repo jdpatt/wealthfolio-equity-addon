@@ -4,10 +4,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-08
+
 ### Added
 - Settings > Data: Tax snapshot. Generates JSON of one year's RSU vests and ESPP sales for a tax tool: recorded vests with income and tax withheld by bucket, vests still to come with shares, an estimated price and the withholding election, and ESPP sales with the ordinary income each recognizes (qualifying or not). Vests after the leave date are left out. Copy it into the tax tool before each estimated payment.
 - ESPP and Awards tables: each lot's menu has Go to for its linked transactions and mapped sales, opening Wealthfolio's activity list on that one transaction.
-- Overview: a ticker's price badge opens its Wealthfolio holding page, with the price chart, when the price comes from Wealthfolio quotes. Manual prices stay plain.
+- Overview: Vest income by year, a bar chart of RSU vest income per calendar year, recorded vests at their actual value and the rest estimated, counted as the tax snapshot counts them.
+- Overview: each ticker shows its name, price and day change in green or red, as Wealthfolio's holdings do, and opens its Wealthfolio holding page, with the price chart, when the price comes from Wealthfolio quotes. Manual prices show the price only.
+- Tax rules setting: United States (as before) or Other. Other turns off the US-only rules: ESPP qualifying dates and status, long-term dates, possible wash sale flags and the wash windows on the timeline. An ESPP sale's income is then its purchase discount, and the rest is gain.
+- Withholding bucket names: rename the three withholding buckets in Settings (for example to match your payslip). Blank uses Federal, State and Other under US rules, and Income tax, Regional and Social otherwise.
+- Currencies: amounts show in your stock's currency, from its Wealthfolio holding, or the currency you give a manual price in Settings. If your symbols use different currencies, a notice says totals add them without converting.
+
+### Changed
+- Numbers, amounts and dates follow Wealthfolio's formatting settings instead of always US English.
+- Data schema 3: the withholding buckets are stored as income tax, regional tax and social instead of federal, state and other. Your data moves over on first load with the same values. Exports from 0.8.0 can't be imported into 0.7.
+- Tax snapshot version 2: buckets named `incomeTax`, `regionalTax` and `social`, plus the tax rules, the bucket names and each item's currency. The tax addon reads it from its next release.
+
+### Fixed
+- Overview: the total in the center of the equity donut was clipped by the ring for larger amounts. The chart is taller and the ring thinner, so the full value with cents fits.
 
 ## [0.7.0] - 2026-12-04
 

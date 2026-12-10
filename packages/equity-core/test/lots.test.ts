@@ -175,8 +175,15 @@ describe("linkCandidates", () => {
     const c = linkCandidates(group, acts, new Set(["t5"]));
     expect(c.map((x) => [x.activity.id, x.dayOffset, x.quantityMatch])).toEqual([
       ["t2", 1, "exact"],
-      ["t1", 2, "partial"],
+      ["t1", 2, "exact"], // 70 = the a2 lot's shares: a candidate for that lot only
     ]);
+    expect(c.map((x) => x.lotKeys)).toEqual([group.lots.map((l) => l.key), ["rsu:a2"]]);
+  });
+  it("one deposit per award: each activity links its own lot, never the whole delivery", () => {
+    const perLot = group.lots.map((l, i) => act(`d${i}`, "TRANSFER_IN", "2025-06-15", l.shares, 50));
+    const c = linkCandidates(group, perLot, new Set());
+    expect(c.every((x) => x.quantityMatch === "exact" && x.lotKeys.length === 1)).toBe(true);
+    expect(exactMatches([{ group, candidates: c }])).toEqual(group.lots.map((l, i) => ({ lotKeys: [l.key], activityId: `d${i}` })));
   });
 });
 

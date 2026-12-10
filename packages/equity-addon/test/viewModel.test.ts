@@ -138,7 +138,7 @@ describe("award form", () => {
       withholding: { incomeTaxPct: "22", regionalTaxPct: "8", socialPct: "" },
       rows: [
         { id: "v2", vestDate: "2027-03-01", shares: "50" },
-        { id: "v1", vestDate: "2026-11-30", shares: "50" },
+        { id: "v1", vestDate: "2026-12-01", shares: "50" },
       ],
     };
     const r = formToAward(form, null, ctx(), (p) => `${p}-id`);
@@ -579,7 +579,7 @@ describe("vestIncomeByYear", () => {
       confirmed("old", "2023-06-15", 100, 30), // more than two years back: left out
       confirmed("r", "2024-06-15", 100, 30), // recorded: 100 x 40
       { ...mkVest("s", "2025-03-01", 50, "skipped") },
-      mkVest("p", "2026-11-30", 5, "awaiting-confirmation"), // past, not recorded: close 44
+      mkVest("p", "2026-12-01", 5, "awaiting-confirmation"), // past, not recorded: prior-day close 44
       mkVest("f", "2027-03-01", 10, "forecast"), // future: current price 44
       mkVest("l", "2028-03-01", 10, "forecast"), // after the leave date: kept apart
     ],

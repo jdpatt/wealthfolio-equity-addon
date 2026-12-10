@@ -44,7 +44,7 @@ export interface TaxSnapshotVest {
   status: TaxSnapshotVestStatus;
   /** Gross shares vesting (before withholding). */
   shares: number;
-  /** Actual: FMV at vest. Otherwise the estimate used (close on or before a past date, else the current price); null when no price is known. */
+  /** Actual: FMV at vest. Otherwise the estimate used (close the trading day before a past date, else the current price); null when no price is known. */
   fmv: number | null;
   /** Ordinary income: shares x fmv; null when fmv is null. */
   income: number | null;

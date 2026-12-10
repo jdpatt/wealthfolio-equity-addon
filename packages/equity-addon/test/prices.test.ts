@@ -104,9 +104,9 @@ describe("loadPrices", () => {
     expect(vti.current).toEqual({ price: 364.51, source: "quote", asOf: "2026-12-02" });
     expect(vti.notice).toBeNull();
     expect(vti.assetId).toBe("uuid-vti");
-    // FMV for a past vest uses the closest close on or before, through equity-core.
+    // FMV for a past vest uses the close of the trading day before, through equity-core.
     const ctx = { today: "2026-12-02", prices: p, settings: DEFAULT_SETTINGS };
-    expect(fmvFor("VTI", "2026-12-01", ctx)).toEqual({ fmv: 360, source: "history" });
+    expect(fmvFor("VTI", "2026-12-01", ctx)).toEqual({ fmv: 350, source: "history" });
     expect(fmvFor("VTI", "2026-11-29", ctx).fmv).toBeNull();
   });
 

@@ -327,14 +327,20 @@ export interface LinkCandidate {
   activity: AccountActivity;
   /** Days from the delivery date to the activity date (negative = earlier). */
   dayOffset: number;
-  /** exact: quantity equals the group's shares; partial: smaller (one of several deposits); other: larger. */
+  /**
+   * exact: quantity equals the group's shares, or the shares of one of its lots; partial: smaller (one of
+   * several deposits); other: larger.
+   */
   quantityMatch: "exact" | "partial" | "other";
+  /** The lots the link covers: the whole group, or the one lot whose shares the quantity equals. */
+  lotKeys: string[];
 }
 
 /**
  * Activities that could already record a pending delivery: TRANSFER_IN or BUY of the symbol within
- * `windowDays`, not already linked to a lot. Best first (exact quantity, then nearest date). Never applied
- * automatically; the owner accepts a match.
+ * `windowDays`, not already linked to a lot. Best first (exact quantity, then nearest date). In a delivery
+ * of several lots (same-day vests of several awards), an activity whose quantity equals one lot's shares is
+ * a candidate for that lot alone, once per such lot.
  */
 export function linkCandidates(
   group: DeliveryGroup,
@@ -348,8 +354,14 @@ export function linkCandidates(
     if (a.type !== "TRANSFER_IN" && a.type !== "BUY") continue;
     const dayOffset = daysBetween(group.date, a.date);
     if (Math.abs(dayOffset) > windowDays) continue;
-    const quantityMatch = Math.abs(a.quantity - group.shares) < EPS ? "exact" : a.quantity < group.shares ? "partial" : "other";
-    out.push({ activity: a, dayOffset, quantityMatch });
+    const all = group.lots.map((l) => l.key);
+    if (Math.abs(a.quantity - group.shares) < EPS) {
+      out.push({ activity: a, dayOffset, quantityMatch: "exact", lotKeys: all });
+      continue;
+    }
+    const single = group.lots.length > 1 ? group.lots.filter((l) => Math.abs(a.quantity - l.shares) < EPS) : [];
+    if (single.length) for (const l of single) out.push({ activity: a, dayOffset, quantityMatch: "exact", lotKeys: [l.key] });
+    else out.push({ activity: a, dayOffset, quantityMatch: a.quantity < group.shares ? "partial" : "other", lotKeys: all });
   }
   const rank = { exact: 0, partial: 1, other: 2 } as const;
   return out.sort((x, y) => rank[x.quantityMatch] - rank[y.quantityMatch] || Math.abs(x.dayOffset) - Math.abs(y.dayOffset) || (x.activity.id < y.activity.id ? -1 : 1));
@@ -364,16 +376,20 @@ export interface Link {
 }
 
 /**
- * Links safe to make without asking: the delivery has exactly one exact-quantity candidate, and that
- * activity is an exact candidate of no other delivery.
+ * Links safe to make without asking: an exact-quantity candidate whose activity is an exact candidate
+ * nowhere else, and whose lots have no other exact candidate.
  */
 export function exactMatches(items: readonly { group: DeliveryGroup; candidates: readonly LinkCandidate[] | null }[]): Link[] {
-  const exact = items.map((i) => (i.candidates ?? []).filter((c) => c.quantityMatch === "exact"));
-  const uses = new Map<string, number>();
-  for (const e of exact) for (const c of e) uses.set(c.activity.id, (uses.get(c.activity.id) ?? 0) + 1);
-  return items.flatMap((i, n) =>
-    exact[n]!.length === 1 && uses.get(exact[n]![0]!.activity.id) === 1 ? [{ lotKeys: i.group.lots.map((l) => l.key), activityId: exact[n]![0]!.activity.id }] : [],
-  );
+  const exact = items.flatMap((i) => (i.candidates ?? []).filter((c) => c.quantityMatch === "exact"));
+  const byActivity = new Map<string, number>();
+  const byLot = new Map<string, number>();
+  for (const c of exact) {
+    byActivity.set(c.activity.id, (byActivity.get(c.activity.id) ?? 0) + 1);
+    for (const k of c.lotKeys) byLot.set(k, (byLot.get(k) ?? 0) + 1);
+  }
+  return exact
+    .filter((c) => byActivity.get(c.activity.id) === 1 && c.lotKeys.every((k) => byLot.get(k) === 1))
+    .map((c) => ({ lotKeys: c.lotKeys, activityId: c.activity.id }));
 }
 
 /** First date the account has any activity of `symbol`: lots acquired before it predate the account's history. */

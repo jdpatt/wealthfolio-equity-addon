@@ -91,6 +91,8 @@ export interface Sync {
   openSettings(): void;
   /** Opens the equity account's page in Wealthfolio; no-op without a usable account. */
   openAccount(): void;
+  /** Opens Wealthfolio's activity list pinned to one activity. */
+  openActivity(activityId: string): void;
   recordVest(award: Award, vest: VestEvent): void;
   snoozeVest(award: Award, vest: VestEvent): void;
   skipVest(award: Award, vest: VestEvent): void;
@@ -646,6 +648,7 @@ export function useSync(p: {
       if (!okAccount) return;
       runtime.navigate(`/accounts/${encodeURIComponent(okAccount.id)}`).catch((e) => setMsg({ kind: "error", text: `Could not open ${okAccount.name}: ${describeError(e)}` }));
     },
+    openActivity: (activityId) => void goToActivity(activityId),
     recordVest: (award, vest) => setRecord({ award, vest }),
     snoozeVest: (award, vest) =>
       void run(async () => {
@@ -660,8 +663,10 @@ export function useSync(p: {
     editBeforeHistory: setHistoryOf,
     linkGroup: (g, c) =>
       void run(async () => {
-        await actions.applyLotChanges({ link: [{ lotKeys: g.lots.map((l) => l.key), activityId: c.activity.id }] });
-        return `Linked ${fmtDate(g.date)} to the existing Wealthfolio activity.`;
+        await actions.applyLotChanges({ link: [{ lotKeys: c.lotKeys, activityId: c.activity.id }] });
+        return c.lotKeys.length < g.lots.length
+          ? `Linked one of the ${fmtDate(g.date)} vests to the existing Wealthfolio activity.`
+          : `Linked ${fmtDate(g.date)} to the existing Wealthfolio activity.`;
       }),
     chooseLink: (g) =>
       setLinkTarget({
@@ -750,8 +755,9 @@ const targetOfLot = (lot: Lot): LinkTarget => ({
 export const describeActivity = (a: AccountActivity) =>
   `${a.type === "BUY" ? "Buy" : a.type === "TRANSFER_IN" ? "Transfer in" : a.type} ${fmtDate(a.date)}, ${fmtShares(a.quantity)} sh at ${fmtPrice(a.unitPrice)}${a.comment ? ` (${a.comment})` : ""}`;
 
-export const describeCandidate = (c: LinkCandidate) =>
-  `${c.activity.type === "BUY" ? "Buy" : "Transfer in"} ${fmtDate(c.activity.date)}, ${fmtShares(c.activity.quantity)} sh${c.quantityMatch === "exact" ? "" : c.quantityMatch === "partial" ? " (part)" : " (more)"}`;
+/** `g`: the delivery the candidate is for; a candidate for one of its several lots says so. */
+export const describeCandidate = (c: LinkCandidate, g?: DeliveryGroup) =>
+  `${c.activity.type === "BUY" ? "Buy" : "Transfer in"} ${fmtDate(c.activity.date)}, ${fmtShares(c.activity.quantity)} sh${g && c.lotKeys.length < g.lots.length ? " (one vest)" : c.quantityMatch === "exact" ? "" : c.quantityMatch === "partial" ? " (part)" : " (more)"}`;
 
 // ------------------------------------------------------------------ per-row status (Awards and ESPP tables)
 
@@ -764,7 +770,18 @@ export function LotStatus({ row, sync }: { row: LotRow; sync: Sync }) {
   const missing = !row.inWealthfolio && !row.lot.notTracked && !sync.view.preHistory.has(row.lot.key) && sync.activities != null;
   return (
     <div className="flex flex-col items-start gap-1">
-      <Badge variant={row.holding === "held" ? "success-subtle" : "secondary"}>{holdingLabel[row.holding]}</Badge>
+      <span className="inline-flex items-center gap-1">
+        <Badge variant={row.holding === "held" ? "success-subtle" : "secondary"}>{holdingLabel[row.holding]}</Badge>
+        {row.lot.activityIds.map((id) => {
+          const a = sync.activities?.find((x) => x.id === id);
+          const label = a ? `Open the linked activity: ${describeActivity(a)}` : "Open the linked Wealthfolio activity";
+          return (
+            <Button key={id} type="button" variant="ghost" size="icon" className="size-6" title={label} aria-label={label} onClick={() => sync.openActivity(id)}>
+              <Icons.Link className="size-3.5" aria-hidden="true" />
+            </Button>
+          );
+        })}
+      </span>
       {soldOn.length ? <span className="text-muted-foreground text-xs">sold {soldOn.join(", ")}</span> : null}
       {movedOn.length ? <span className="text-muted-foreground text-xs">moved out {movedOn.join(", ")}</span> : null}
       {row.soldBeforeTracking ? <span className="text-muted-foreground text-xs">{fmtShares(row.soldBeforeTracking)} before tracking</span> : null}
@@ -810,12 +827,37 @@ export const gainClass = (n: number | null) => (n == null ? "" : n >= 0 ? "text-
 
 // ------------------------------------------------------------------ dialogs
 
+/** `total - part` as text, or "" while either is not a number. */
+function sharesLeft(total: string, part: string): string {
+  const t = parseNumber(total);
+  const p = parseNumber(part);
+  return t == null || p == null ? "" : String(Number((t - p).toFixed(6)));
+}
+
 function RecordVestBody(p: { award: Award; vest: VestEvent; pricing: PricingCtx; onClose: () => void; onSave: (next: VestEvent) => Promise<void> }) {
   const { award, vest } = p;
   const row = vestRow(award, vest, p.pricing);
   const [shares, setShares] = useState(String(vest.shares));
   const [fmv, setFmv] = useState(row.fmv == null ? "" : String(row.fmv));
   const [withheld, setWithheld] = useState(String(row.withheld));
+  // Withheld and deposited add up to the actual shares: the one typed last sets the other.
+  const [deposited, setDeposited] = useState(sharesLeft(String(vest.shares), String(row.withheld)));
+  const [typed, setTyped] = useState<"withheld" | "deposited">("withheld");
+  const changeShares = (v: string) => {
+    setShares(v);
+    if (typed === "withheld") setDeposited(sharesLeft(v, withheld));
+    else setWithheld(sharesLeft(v, deposited));
+  };
+  const changeWithheld = (v: string) => {
+    setWithheld(v);
+    setDeposited(sharesLeft(shares, v));
+    setTyped("withheld");
+  };
+  const changeDeposited = (v: string) => {
+    setDeposited(v);
+    setWithheld(sharesLeft(shares, v));
+    setTyped("deposited");
+  };
   // The tax method comes from Settings; a vest recorded the other way is converted when saved here.
   const cover = (p.pricing.settings.rsuTaxMethod ?? "withhold") === "sell-to-cover";
   const converts = vest.status === "confirmed" && (vest.sellToCover != null) !== cover;
@@ -866,10 +908,11 @@ function RecordVestBody(p: { award: Award; vest: VestEvent; pricing: PricingCtx;
         </DialogDescription>
       </DialogHeader>
       {row.fmv == null ? <Notice kind="warning">No price is available for this date. Enter the FMV yourself.</Notice> : null}
-      <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="Actual shares" type="number" value={shares} onChange={setShares} />
-        <Field label="FMV per share" type="number" value={fmv} onChange={setFmv} />
-        <Field label={cover ? "Shares sold to cover" : "Shares withheld"} type="number" value={withheld} onChange={setWithheld} />
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Actual shares" type="number" value={shares} onChange={changeShares} />
+        <Field label="FMV per share" type="number" value={fmv} onChange={setFmv} hint={row.fmvSource === "history" ? "Close the trading day before the vest" : undefined} />
+        <Field label={cover ? "Shares sold to cover" : "Shares withheld"} type="number" value={withheld} onChange={changeWithheld} />
+        <Field label={cover ? "Shares kept" : "Shares deposited"} type="number" value={deposited} onChange={changeDeposited} hint={cover ? "Actual shares minus shares sold" : "Actual shares minus shares withheld"} />
       </div>
       <p className="text-muted-foreground text-xs">
         {cover

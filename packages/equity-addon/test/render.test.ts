@@ -10,7 +10,7 @@ import { PriceService, type Runtime } from "../src/runtime";
 import { AwardsTab } from "../src/ui/AwardsTab";
 import { EsppTab } from "../src/ui/EsppTab";
 import { ActivityTab } from "../src/ui/ActivityTab";
-import type { Sync } from "../src/ui/sync";
+import { LotStatus, type Sync } from "../src/ui/sync";
 import { lotsView, todoItems } from "../src/lotsView";
 import { needsInput } from "../src/viewModel";
 import { OverviewTab } from "../src/ui/OverviewTab";
@@ -57,6 +57,7 @@ async function props(): Promise<TabProps> {
     read: noopFn,
     openSettings: noopFn,
     openAccount: noopFn,
+    openActivity: noopFn,
     recordVest: noopFn,
     snoozeVest: noopFn,
     skipVest: noopFn,
@@ -122,6 +123,14 @@ describe("tab render smoke", () => {
   it("Awards: vested shares table with held, gain and status", async () => {
     const out = html(AwardsTab, await props());
     for (const h of ["Vested shares", "Vest date", "Received", "Held", "FMV at vest", "Held value", "Long-term from", "Status"]) expect(out).toContain(h);
+  });
+
+  it("Status: a linked lot shows one link button per Wealthfolio activity", async () => {
+    const p = await props();
+    const row = p.sync.view.rows[0]!;
+    expect(html(LotStatus, { row, sync: p.sync })).not.toContain("Open the linked");
+    const linked = { ...row, lot: { ...row.lot, activityIds: ["w-1", "w-2"] } };
+    expect(html(LotStatus, { row: linked, sync: p.sync }).match(/aria-label="Open the linked Wealthfolio activity"/g)).toHaveLength(2);
   });
 
   it("Awards and ESPP: fully sold lots are hidden by default", async () => {

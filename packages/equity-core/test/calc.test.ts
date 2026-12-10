@@ -109,6 +109,17 @@ describe("pricing", () => {
     expect(fmvForDate({ date: "2026-08-15", today: TODAY, quotes: [], manualPrice: 10 })).toEqual({ fmv: 10, source: "manual" });
     expect(fmvForDate({ date: "2026-08-15", today: TODAY, quotes: [] }).fmv).toBeNull();
   });
+  it("fmvForDate: a past vest uses the close of the trading day before, not the vest day", () => {
+    expect(fmvForDate({ date: "2026-02-27", today: TODAY, quotes: QUOTES }).fmv).toBe(40); // 02-27 has a close; 02-13 is the one before
+    expect(fmvForDate({ date: "2026-06-15", today: TODAY, quotes: QUOTES })).toEqual({ fmv: 55, source: "history" }); // vest today
+    expect(fmvForDate({ date: "2026-01-02", today: TODAY, quotes: QUOTES, manualPrice: 9 })).toEqual({ fmv: 9, source: "manual" }); // no earlier close
+  });
+  it("fmvForDate rounds to cents", () => {
+    const raw = [{ date: "2026-06-12", close: 364.5099945 }];
+    expect(fmvForDate({ date: "2026-06-15", today: TODAY, quotes: raw }).fmv).toBe(364.51);
+    expect(fmvForDate({ date: "2026-08-15", today: TODAY, quotes: raw }).fmv).toBe(364.51);
+    expect(fmvForDate({ date: "2026-08-15", today: TODAY, quotes: [], manualPrice: 10.005 }).fmv).toBe(10.01);
+  });
 });
 
 describe("rsu", () => {

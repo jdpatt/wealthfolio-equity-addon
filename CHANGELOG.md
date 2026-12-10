@@ -4,6 +4,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-10
+
+### Added
+- Record actuals: a Shares deposited field (Shares kept under sell to cover) next to Shares withheld. Enter either; the other is actual shares minus it.
+- Awards and ESPP tables: a linked lot shows a link icon in its Status cell, one per linked activity. Click it to open that activity in Wealthfolio.
+
+### Changed
+- Vest FMV for a past vest, or one dated today, is the close of the trading day before the vest, rounded to cents. It was the close on or before the vest date. Recorded vests keep the FMV you entered.
+
+### Fixed
+- Linking: when several awards vest on the same day and each has its own deposit, a deposit whose shares equal one award's vest now links only that vest, not every vest of the day. Unambiguous ones link automatically. Links already saved are not changed; unlink extra ones from the row's menu.
+
 ## [0.8.0] - 2026-12-08
 
 ### Added

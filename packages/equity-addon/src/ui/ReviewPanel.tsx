@@ -225,11 +225,11 @@ function describe(t: TodoItem, sync: Sync, canLog: boolean): Described {
         const exact = candidates.length === 1 && candidates[0]!.quantityMatch === "exact";
         return {
           what: `${kind} at ${fmtPrice(g.unitPrice)}`,
-          detail: `Possible match: ${describeCandidate(candidates[0]!)}${candidates.length > 1 ? ` (+${candidates.length - 1} more)` : ""}`,
+          detail: `Possible match: ${describeCandidate(candidates[0]!, g)}${candidates.length > 1 ? ` (+${candidates.length - 1} more)` : ""}`,
           shares: g.shares,
           primary: exact ? { label: "Link", onClick: () => sync.linkGroup(g, candidates[0]!) } : { label: "Choose match", onClick: () => sync.chooseLink(g) },
           menu: [
-            ...(exact ? [] : candidates.map((c) => ({ label: `Link to ${describeCandidate(c)}`, onClick: () => sync.linkGroup(g, c) }))),
+            ...(exact ? [] : candidates.map((c) => ({ label: `Link to ${describeCandidate(c, g)}`, onClick: () => sync.linkGroup(g, c) }))),
             ...(canLog ? [{ label: "Log anyway (adds a second activity)", onClick: () => sync.log([g]) }] : []),
             notTracked,
           ],

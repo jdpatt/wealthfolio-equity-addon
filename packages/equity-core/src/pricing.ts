@@ -1,4 +1,5 @@
-import { compareDates, isIsoDate, type ISODate } from "./dates.js";
+import { addDays, compareDates, isIsoDate, type ISODate } from "./dates.js";
+import { roundMoney } from "./model.js";
 
 export interface Quote {
   date: ISODate;
@@ -51,7 +52,10 @@ export interface FmvResult {
   source: "history" | "current" | "manual" | "none";
 }
 
-/** FMV for a vest: past/today -> closest close on or before the date; future -> current price adjusted. */
+/**
+ * FMV for a vest: past/today -> the last close before the vest date (the prior trading day's close);
+ * future -> the current price. Rounded to cents, as a currency amount.
+ */
 export function fmvForDate(args: {
   date: ISODate;
   today: ISODate;
@@ -60,12 +64,12 @@ export function fmvForDate(args: {
 }): FmvResult {
   const { date, today, quotes, manualPrice } = args;
   if (date <= today) {
-    const q = closeOnOrBefore(quotes, date);
-    if (q) return { fmv: q.close, source: "history" };
-    return manualPrice != null && Number.isFinite(manualPrice) ? { fmv: manualPrice, source: "manual" } : { fmv: null, source: "none" };
+    const q = closeOnOrBefore(quotes, addDays(date, -1));
+    if (q) return { fmv: roundMoney(q.close), source: "history" };
+    return manualPrice != null && Number.isFinite(manualPrice) ? { fmv: roundMoney(manualPrice), source: "manual" } : { fmv: null, source: "none" };
   }
   const cur = resolveCurrentPrice(quotes, manualPrice);
   if (cur.price === null) return { fmv: null, source: "none" };
   // A future date is valued at the current price; there is no price projection.
-  return { fmv: cur.price, source: cur.source === "manual" ? "manual" : "current" };
+  return { fmv: roundMoney(cur.price), source: cur.source === "manual" ? "manual" : "current" };
 }

@@ -12,7 +12,6 @@ interface Formatters {
   currency: Intl.NumberFormat;
   currency0: Intl.NumberFormat;
   date: Intl.DateTimeFormat;
-  month: Intl.DateTimeFormat;
   monthShort: Intl.DateTimeFormat;
   monthName: Intl.DateTimeFormat;
 }
@@ -29,7 +28,6 @@ function build(locale: string, currency: string): Formatters {
     currency0: new Intl.NumberFormat(locale, { style: "currency", currency, maximumFractionDigits: 0 }),
     // Dates are calendar days: format them in UTC so no time zone shifts the day.
     date: new Intl.DateTimeFormat(locale, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" }),
-    month: new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", timeZone: "UTC" }),
     monthShort: new Intl.DateTimeFormat(locale, { year: "2-digit", month: "short", timeZone: "UTC" }),
     monthName: new Intl.DateTimeFormat(locale, { month: "short", timeZone: "UTC" }),
   };
@@ -37,6 +35,20 @@ function build(locale: string, currency: string): Formatters {
 
 let current = { locale: DEFAULT_LOCALE, currency: DEFAULT_CURRENCY };
 let f = build(DEFAULT_LOCALE, DEFAULT_CURRENCY);
+let hidden = false;
+
+/** What a hidden amount, price or share count shows, as in Wealthfolio. */
+export const HIDDEN = "••••";
+
+/**
+ * Hides amounts, prices and share counts on screen (the eye toggle). App calls it next to `setFormat`, before any
+ * child renders. Dialogs use `shown` instead, and form inputs are not formatted here.
+ */
+export function setHidden(on: boolean): void {
+  hidden = on;
+}
+
+export const valuesHidden = (): boolean => hidden;
 
 /** An ISO 4217 code Intl accepts, upper-cased; else null. */
 export function validCurrency(code: string | null | undefined): string | null {
@@ -69,14 +81,32 @@ export const displayCurrency = (): string => current.currency;
 
 const ok = (n: number | null | undefined): n is number => n != null && Number.isFinite(n);
 
-export const fmtMoney = (n: number | null | undefined): string => (ok(n) ? f.money.format(n) : "n/a");
-export const fmtPrice = (n: number | null | undefined): string => (ok(n) ? f.price.format(n) : "n/a");
-export const fmtShares = (n: number | null | undefined): string => (ok(n) ? f.shares.format(n) : "n/a");
+const rawMoney = (n: number | null | undefined): string => (ok(n) ? f.money.format(n) : "n/a");
+const rawPrice = (n: number | null | undefined): string => (ok(n) ? f.price.format(n) : "n/a");
+const rawShares = (n: number | null | undefined): string => (ok(n) ? f.shares.format(n) : "n/a");
+const rawCurrency = (n: number | null | undefined): string => (ok(n) ? f.currency.format(n) : "n/a");
+const rawCurrency0 = (n: number | null | undefined): string => (ok(n) ? f.currency0.format(n) : "n/a");
+const maskable =
+  (fmt: (n: number | null | undefined) => string) =>
+  (n: number | null | undefined): string =>
+    hidden ? HIDDEN : fmt(n);
+
+export const fmtMoney = maskable(rawMoney);
+export const fmtPrice = maskable(rawPrice);
+export const fmtShares = maskable(rawShares);
+/** A plain count (never hidden). */
+export const fmtCount = (n: number): string => f.shares.format(n);
 export const fmtPct = (n: number): string => `${f.shares.format(n)}%`;
 
 /** Amount in the display currency ("$1,234.50", "1.234,50 €"). */
-export const fmtCurrency = (n: number | null | undefined): string => (ok(n) ? f.currency.format(n) : "n/a");
-export const fmtCurrency0 = (n: number | null | undefined): string => (ok(n) ? f.currency0.format(n) : "n/a");
+export const fmtCurrency = maskable(rawCurrency);
+export const fmtCurrency0 = maskable(rawCurrency0);
+
+/**
+ * The same formatters, never hidden: for dialogs, where values are confirmed or edited and must be visible even
+ * with the eye toggle on.
+ */
+export const shown = { fmtMoney: rawMoney, fmtPrice: rawPrice, fmtShares: rawShares, fmtCurrency: rawCurrency, fmtCurrency0: rawCurrency0 };
 
 const RE = /^(\d{4})-(\d{2})(?:-(\d{2}))?/;
 const utc = (m: RegExpExecArray) => new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3] ?? 1)));
@@ -85,12 +115,6 @@ const utc = (m: RegExpExecArray) => new Date(Date.UTC(Number(m[1]), Number(m[2])
 export function fmtDate(iso: string): string {
   const m = RE.exec(iso);
   return m && m[3] ? f.date.format(utc(m)) : iso;
-}
-
-/** "2027-03" -> "March 2027" in en-US. */
-export function fmtMonth(key: string): string {
-  const m = RE.exec(key);
-  return m ? f.month.format(utc(m)) : key;
 }
 
 /** "2027-03" -> "Mar 27" in en-US, for chart axes. */

@@ -1,3 +1,5 @@
+import { createElement, type ReactElement } from "react";
+import { renderToString } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { forecastVestEvent, EquityRepository, type Award, type VestEvent } from "equity-core";
 import { runBoot } from "../src/boot";
@@ -141,6 +143,17 @@ describe("enable() with a fake ctx", () => {
     await enable(f.ctx as never);
     expect(f.calls.sidebar.at(-1)!.label).toBe("Equity (2)");
     expect(f.calls.toasts).toEqual(["2 equity vests need your input"]);
+  });
+
+  it("opens the page already hidden when the eye toggle was left on (no flash of values)", async () => {
+    const storage = new MemoryStorage();
+    await makeKv(storage).set("eq:ui:hideValues", "true");
+    const f = fakeCtx(storage);
+    await enable(f.ctx as never);
+    const Page = (f.calls.routes[0] as unknown as { component: () => ReactElement }).component;
+    const out = renderToString(createElement(Page));
+    expect(out).toContain('aria-label="Show values"');
+    expect(out).not.toContain('aria-label="Hide values"');
   });
 
   it("does not count a snoozed vest in the label", async () => {

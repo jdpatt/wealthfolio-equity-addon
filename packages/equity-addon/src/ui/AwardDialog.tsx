@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@wealthfolio/ui";
 import type { Award } from "equity-core";
-import { fmtShares } from "../format";
+import { shown } from "../format";
 import {
   awardToForm,
   describeError,
@@ -59,7 +59,7 @@ function AwardFormBody({ award, pricing, onClose, onSave }: { award: Award | nul
       const keptShares = kept.reduce((a, r) => a + (parseNumber(r.shares) ?? 0), 0);
       const newRows = rows.map((r) => ({ id: kept.some((k) => k.id === r.id) ? newId(prefix) : r.id, vestDate: r.vestDate, shares: String(r.shares) }));
       if (keptShares > 0)
-        setGenErr(`Kept ${kept.length} confirmed or skipped vest(s) (${fmtShares(keptShares)} shares); the generated rows still cover the full total, so check the difference below.`);
+        setGenErr(`Kept ${kept.length} confirmed or skipped vest(s) (${shown.fmtShares(keptShares)} shares); the generated rows still cover the full total, so check the difference below.`);
       patch({ rows: [...kept, ...newRows] });
     } catch (e) {
       setGenErr(e instanceof Error ? e.message : String(e));
@@ -177,7 +177,7 @@ function AwardFormBody({ award, pricing, onClose, onSave }: { award: Award | nul
         </Button>
         {diff != null && form.rows.length > 0 && diff !== 0 ? (
           <Notice kind="warning">
-            Vest rows total {fmtShares(parseNumber(form.totalShares)! + diff)} shares, {fmtShares(Math.abs(diff))} {diff > 0 ? "more" : "fewer"} than the award total.
+            Vest rows total {shown.fmtShares(parseNumber(form.totalShares)! + diff)} shares, {shown.fmtShares(Math.abs(diff))} {diff > 0 ? "more" : "fewer"} than the award total.
           </Notice>
         ) : null}
       </section>

@@ -24,6 +24,11 @@ export interface Runtime {
   onPortfolioUpdated(fn: () => void): () => void;
   /** Opens a Wealthfolio route, e.g. `/accounts/<id>`. */
   navigate(route: string): Promise<void>;
+  /**
+   * The eye toggle, kept in the add-on's storage (Wealthfolio's own setting is not visible to add-ons). Read once
+   * at enable, so the page opens already hidden: `get` is synchronous; `set` updates it, then saves.
+   */
+  hideValues: { get(): boolean; set(on: boolean): Promise<void> };
 }
 
 /** Holds the last raw price data so manual-price edits re-resolve without hitting the host again. */

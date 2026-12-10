@@ -28,7 +28,7 @@ import { applyAllocation, applySplit, attachActivity, buildTaxSnapshot, coverSal
 import { logDeliveries } from "../activities";
 import { collectSymbols, type Runtime } from "../runtime";
 import type { PriceMap } from "../prices";
-import { setFormat } from "../format";
+import { setFormat, setHidden } from "../format";
 import { awardLabel, currencyFor, describeError, fmvFor, needsInput, trackedCurrencies, type PricingCtx } from "../viewModel";
 import { AwardDialog } from "./AwardDialog";
 import { AwardsTab } from "./AwardsTab";
@@ -58,6 +58,7 @@ export function App({ runtime }: { runtime: Runtime }) {
   const [confirm, setConfirm] = useState<Confirm>(null);
   const [confirmErr, setConfirmErr] = useState<string | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
+  const [hidden, setHiddenState] = useState(() => runtime.hideValues.get());
   const dataRef = useRef<Data | null>(null);
   const today = runtime.today();
 
@@ -97,6 +98,12 @@ export function App({ runtime }: { runtime: Runtime }) {
       setPriceBusy(false);
     }
   }, [runtime]);
+
+  const toggleHidden = () => {
+    const next = !hidden;
+    setHiddenState(next);
+    runtime.hideValues.set(next).catch((e) => runtime.log(`hide-values setting not saved: ${describeError(e)}`));
+  };
 
   useEffect(() => {
     const off = runtime.prices.subscribe(setPrices);
@@ -302,9 +309,13 @@ export function App({ runtime }: { runtime: Runtime }) {
   const { locale } = useLocalizationSettings();
   const currencies = useMemo(() => (data && pricing ? trackedCurrencies(data, pricing) : []), [data, pricing]);
   setFormat(locale, currencies[0]);
+  setHidden(hidden);
 
   const headerActions = (
     <>
+      <Button variant="outline" size="icon" onClick={toggleHidden} aria-pressed={hidden} aria-label={hidden ? "Show values" : "Hide values"} title={hidden ? "Show values" : "Hide values"}>
+        {hidden ? <Icons.Eye className="size-4" aria-hidden="true" /> : <Icons.EyeOff className="size-4" aria-hidden="true" />}
+      </Button>
       {tab === "awards" ? (
         <Button onClick={() => open.editAward(null)}>
           <Icons.Plus className="size-4" aria-hidden="true" />

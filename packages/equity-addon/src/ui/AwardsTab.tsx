@@ -2,7 +2,7 @@ import { Fragment, useMemo, useState } from "react";
 import { Area, AreaChart, CartesianGrid, ReferenceArea, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import {
   AnimatedToggleGroup,
-  Badge,
+  Button,
   Card,
   CardContent,
   Icons,
@@ -14,8 +14,8 @@ import {
   TableRow,
 } from "@wealthfolio/ui";
 import type { Award } from "equity-core";
-import { fmtCurrency, fmtCurrency0, fmtDate, fmtMonth, fmtMonthShort, fmtPrice, fmtShares } from "../format";
-import { awardLabel, awardShareSplit, CHART_RANGES, cumulativeSeries, groupByMonth, unvestedRows, type ChartRange, type UnvestedRow } from "../viewModel";
+import { valuesHidden, fmtCurrency, fmtCurrency0, fmtDate, fmtMonthShort, fmtPrice, fmtShares } from "../format";
+import { awardLabel, awardShareSplit, CHART_RANGES, cumulativeSeries, unvestedRows, type ChartRange, type UnvestedRow } from "../viewModel";
 import { CardHeading, HideSoldToggle, isGone, Notice } from "./parts";
 import { ActionsMenu } from "./menus";
 import { gainClass, lotGain, LotStatus, type Sync } from "./sync";
@@ -23,10 +23,8 @@ import type { Openers, TabProps } from "./types";
 
 type Mode = "shares" | "value";
 
-export function AwardsTab({ data, pricing, today, open, sync }: TabProps) {
+export function AwardsTab({ data, pricing, open, sync }: TabProps) {
   const view = useMemo(() => unvestedRows(data.awards, pricing), [data.awards, pricing]);
-  const groups = useMemo(() => groupByMonth(view.rows), [view.rows]);
-  const leave = data.settings.leaveDate;
 
   if (data.awards.length === 0) {
     return (
@@ -41,69 +39,9 @@ export function AwardsTab({ data, pricing, today, open, sync }: TabProps) {
 
   return (
     <div className="space-y-4">
-      <FutureVesting rows={view.rows} today={today} excluded={view.excludedCount} hidden={view.excludedRows} leave={leave} />
       <VestedCard awards={data.awards} sync={sync} us={data.settings.taxRules === "us"} />
-      <Card>
-        <CardContent className="space-y-3 pt-6">
-          <CardHeading kicker="Vesting schedule" title="Future vesting details" />
-          {groups.length === 0 ? (
-            <p className="text-muted-foreground text-sm">No unvested awards. Confirmed vests are counted as owned on the Overview tab.</p>
-          ) : (
-            <Table aria-label="Future vesting details">
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Vesting date</TableHead>
-                  <TableHead className="text-end">Quantity</TableHead>
-                  <TableHead className="text-end">Current market value</TableHead>
-                  <TableHead>Award date</TableHead>
-                  <TableHead>Symbol</TableHead>
-                  <TableHead>Award ID</TableHead>
-                  <TableHead>Type</TableHead>
-                  <TableHead className="w-10">
-                    <span className="sr-only">Actions</span>
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {groups.map((g) => (
-                  <Fragment key={g.key}>
-                    <TableRow className="bg-muted/40 font-semibold">
-                      <TableCell>{fmtMonth(g.key)}</TableCell>
-                      <TableCell className="text-end tabular-nums">{fmtShares(g.shares)}</TableCell>
-                      <TableCell className="text-end tabular-nums">{fmtCurrency(g.value)}</TableCell>
-                      <TableCell colSpan={5} />
-                    </TableRow>
-                    {g.rows.map((r) => (
-                      <VestTableRow key={r.key} row={r} open={open} />
-                    ))}
-                  </Fragment>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
-      <AwardList awards={data.awards} open={open} />
+      <AwardList awards={data.awards} upcoming={view.rows} open={open} />
     </div>
-  );
-}
-
-function VestTableRow({ row, open }: { row: UnvestedRow; open: Openers }) {
-  return (
-    <TableRow>
-      <TableCell className="ps-6">{fmtDate(row.vestDate)}</TableCell>
-      <TableCell className="text-end tabular-nums">{fmtShares(row.shares)}</TableCell>
-      <TableCell className="text-end tabular-nums">{fmtCurrency(row.value)}</TableCell>
-      <TableCell>{fmtDate(row.grantDate)}</TableCell>
-      <TableCell>{row.symbol}</TableCell>
-      <TableCell>{row.awardId}</TableCell>
-      <TableCell>
-        <Badge variant="secondary">RSU</Badge>
-      </TableCell>
-      <TableCell>
-        <AwardMenu award={row.award} open={open} />
-      </TableCell>
-    </TableRow>
   );
 }
 
@@ -193,7 +131,15 @@ function AwardMenu({ award, open }: { award: Award; open: Openers }) {
   );
 }
 
-function AwardList({ awards, open }: { awards: readonly Award[]; open: Openers }) {
+/** `upcoming`: forecast vests (leave date applied); each award's open under its row. */
+function AwardList({ awards, upcoming, open }: { awards: readonly Award[]; upcoming: readonly UnvestedRow[]; open: Openers }) {
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const toggle = (id: string) =>
+    setExpanded((cur) => {
+      const next = new Set(cur);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
   return (
     <Card>
       <CardContent className="space-y-3 pt-6">
@@ -201,6 +147,9 @@ function AwardList({ awards, open }: { awards: readonly Award[]; open: Openers }
         <Table aria-label="Awards">
           <TableHeader>
             <TableRow>
+              <TableHead className="w-10">
+                <span className="sr-only">Vesting schedule</span>
+              </TableHead>
               <TableHead>Award ID</TableHead>
               <TableHead>Symbol</TableHead>
               <TableHead>Award date</TableHead>
@@ -215,22 +164,66 @@ function AwardList({ awards, open }: { awards: readonly Award[]; open: Openers }
           <TableBody>
             {awards.map((a) => {
               const split = awardShareSplit(a);
+              const vests = upcoming.filter((r) => r.award.id === a.id);
+              const isOpen = expanded.has(a.id);
+              const scheduleId = `award-schedule-${a.id}`;
               return (
-              <TableRow key={a.id}>
-                <TableCell>
-                  {awardLabel(a)}
-                  {a.notes ? <div className="text-muted-foreground text-xs">{a.notes}</div> : null}
-                  {a.fmvBasis ? <div className="text-muted-foreground text-xs">FMV basis: {a.fmvBasis}</div> : null}
-                </TableCell>
-                <TableCell>{a.symbol}</TableCell>
-                <TableCell>{fmtDate(a.grantDate)}</TableCell>
-                <TableCell className="text-end tabular-nums">{fmtShares(a.totalShares)}</TableCell>
-                <TableCell className="text-end tabular-nums">{fmtShares(split.vested)}</TableCell>
-                <TableCell className="text-end tabular-nums">{fmtShares(split.unvested)}</TableCell>
-                <TableCell>
-                  <AwardMenu award={a} open={open} />
-                </TableCell>
-              </TableRow>
+                <Fragment key={a.id}>
+                  <TableRow>
+                    <TableCell>
+                      {vests.length > 0 ? (
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => toggle(a.id)}
+                          aria-expanded={isOpen}
+                          aria-controls={scheduleId}
+                          aria-label={`${isOpen ? "Hide" : "Show"} vesting schedule for award ${awardLabel(a)}`}
+                        >
+                          {isOpen ? <Icons.ChevronDown className="size-4" aria-hidden="true" /> : <Icons.ChevronRight className="size-4 rtl:rotate-180" aria-hidden="true" />}
+                        </Button>
+                      ) : null}
+                    </TableCell>
+                    <TableCell>
+                      {awardLabel(a)}
+                      {a.notes ? <div className="text-muted-foreground text-xs">{a.notes}</div> : null}
+                      {a.fmvBasis ? <div className="text-muted-foreground text-xs">FMV basis: {a.fmvBasis}</div> : null}
+                    </TableCell>
+                    <TableCell>{a.symbol}</TableCell>
+                    <TableCell>{fmtDate(a.grantDate)}</TableCell>
+                    <TableCell className="text-end tabular-nums">{fmtShares(a.totalShares)}</TableCell>
+                    <TableCell className="text-end tabular-nums">{fmtShares(split.vested)}</TableCell>
+                    <TableCell className="text-end tabular-nums">{fmtShares(split.unvested)}</TableCell>
+                    <TableCell>
+                      <AwardMenu award={a} open={open} />
+                    </TableCell>
+                  </TableRow>
+                  {isOpen ? (
+                    <TableRow id={scheduleId} className="bg-muted/30 hover:bg-muted/30">
+                      <TableCell />
+                      <TableCell colSpan={7} className="py-2">
+                        <Table aria-label={`Vesting schedule for award ${awardLabel(a)}`}>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>Vesting date</TableHead>
+                              <TableHead className="text-end">Quantity</TableHead>
+                              <TableHead className="text-end">Current market value</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {vests.map((r) => (
+                              <TableRow key={r.key}>
+                                <TableCell>{fmtDate(r.vestDate)}</TableCell>
+                                <TableCell className="text-end tabular-nums">{fmtShares(r.shares)}</TableCell>
+                                <TableCell className="text-end tabular-nums">{fmtCurrency(r.value)}</TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </TableCell>
+                    </TableRow>
+                  ) : null}
+                </Fragment>
               );
             })}
           </TableBody>
@@ -299,7 +292,7 @@ export function FutureVesting({ rows, today, excluded, hidden, leave }: { rows: 
                 </defs>
                 <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="var(--border)" />
                 <XAxis dataKey="t" type="number" scale="time" domain={["dataMin", "dataMax"]} tickFormatter={axisDate} tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} minTickGap={40} />
-                <YAxis tickFormatter={fmtY} tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} width={64} />
+                <YAxis tickFormatter={fmtY} tick={valuesHidden() ? false : { fontSize: 11, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} width={64} />
                 <Tooltip
                   cursor={{ stroke: "var(--border)" }}
                   content={({ active, payload }) => {

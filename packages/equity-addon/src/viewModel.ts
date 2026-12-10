@@ -14,6 +14,7 @@ import {
   forecastVest,
   forecastVestEvent,
   heldByLot,
+  lotKey,
   lotsFromData,
   isIsoDate,
   roundMoney,
@@ -701,33 +702,7 @@ export function eventTimeline(awards: readonly Award[], offerings: readonly Espp
   return { start, end, lanes };
 }
 
-// ------------------------------------------------------------------ awards: vesting table and chart
-export interface MonthGroup {
-  /** YYYY-MM */
-  key: string;
-  rows: UnvestedRow[];
-  shares: number;
-  /** null when any row in the month has no price. */
-  value: number | null;
-}
-
-/** Groups date-sorted rows by calendar month with a subtotal each. Input order is preserved. */
-export function groupByMonth(rows: readonly UnvestedRow[]): MonthGroup[] {
-  const groups: MonthGroup[] = [];
-  for (const r of rows) {
-    const key = r.vestDate.slice(0, 7);
-    let g = groups.find((x) => x.key === key);
-    if (!g) {
-      g = { key, rows: [], shares: 0, value: 0 };
-      groups.push(g);
-    }
-    g.rows.push(r);
-    g.shares = roundTo(g.shares + r.shares, 4);
-    g.value = g.value == null || r.value == null ? null : roundMoney(g.value + r.value);
-  }
-  return groups;
-}
-
+// ------------------------------------------------------------------ future vesting chart
 export type ChartRange = "3M" | "6M" | "1Y" | "2Y" | "3Y" | "4Y" | "All";
 export const CHART_RANGES: readonly ChartRange[] = ["3M", "6M", "1Y", "2Y", "3Y", "4Y", "All"];
 const RANGE_MONTHS: Record<Exclude<ChartRange, "All">, number> = { "3M": 3, "6M": 6, "1Y": 12, "2Y": 24, "3Y": 36, "4Y": 48 };
@@ -763,6 +738,82 @@ export function cumulativeSeries(rows: readonly UnvestedRow[], range: ChartRange
   const endDate = end ?? last.date;
   if (endDate > last.date) pts.push({ date: endDate, shares: last.shares, value: last.value });
   return pts;
+}
+
+/** First date a past-looking chart range shows; null for "All". */
+export const rangeStart = (range: ChartRange, today: ISODate): ISODate | null => (range === "All" ? null : addMonths(today, -RANGE_MONTHS[range]));
+
+export type ValueEventKind = "vest" | "purchase" | "sale" | "moved";
+
+export interface ValueEvent {
+  kind: ValueEventKind;
+  symbol: string;
+  /** Actual date; the point it sits on is the first quote date on or after it. */
+  date: ISODate;
+  shares: number;
+}
+
+export interface ValuePoint {
+  date: ISODate;
+  /** Owned shares at the end of `date`. */
+  shares: number;
+  /** Their market value at each symbol's latest close on or before `date`. */
+  value: number;
+  /** Vests, ESPP purchases, sales and moves since the previous point (sell-to-cover and pre-tracking sales left out). */
+  events: ValueEvent[];
+}
+
+/**
+ * Market value of the owned shares on each quote date, like Wealthfolio's holding chart: lots acquired on or
+ * before the date, less sales on or before it, times that symbol's close. Starts at the first acquisition. Symbols
+ * without quote history (manual price or none) are left out and listed in `unpriced`.
+ */
+export function ownedValueHistory(
+  awards: readonly Award[],
+  offerings: readonly EsppOffering[],
+  sales: readonly SaleEvent[],
+  prices: PriceMap,
+): { points: ValuePoint[]; unpriced: string[] } {
+  type Delta = { date: ISODate; shares: number; event: ValueEvent | null };
+  const lots = lotsFromData(awards, offerings);
+  const symbolOf = new Map(lots.map((l) => [l.key, normSymbol(l.symbol)]));
+  const deltas = new Map<string, Delta[]>();
+  const add = (sym: string, date: ISODate, shares: number, kind: ValueEventKind | null) =>
+    deltas.set(sym, [...(deltas.get(sym) ?? []), { date, shares, event: kind ? { kind, symbol: sym, date, shares: Math.abs(shares) } : null }]);
+  for (const l of lots) add(normSymbol(l.symbol), l.acquired, l.shares, l.type === "rsu" ? "vest" : "purchase");
+  for (const s of sales) {
+    const sym = symbolOf.get(lotKey(s.sourceType, s.sourceId));
+    if (sym) add(sym, s.sellDate, -s.shares, s.cover || s.beforeTracking ? null : s.kind === "moved" ? "moved" : "sale");
+  }
+  const unpriced: string[] = [];
+  const series: { deltas: Delta[]; quotes: readonly { date: ISODate; close: number }[]; d: number; q: number; held: number; close: number | null }[] = [];
+  for (const [sym, ds] of deltas) {
+    const quotes = priceFor(prices, sym)?.quotes ?? [];
+    if (!quotes.length) unpriced.push(sym);
+    else series.push({ deltas: ds.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)), quotes, d: 0, q: 0, held: 0, close: null });
+  }
+  if (!series.length) return { points: [], unpriced: unpriced.sort() };
+  const start = series.reduce((m, s) => (s.deltas[0]!.date < m ? s.deltas[0]!.date : m), series[0]!.deltas[0]!.date);
+  const dates = [...new Set(series.flatMap((s) => s.quotes.map((q) => q.date)))].filter((d) => d >= start).sort();
+  const points: ValuePoint[] = [];
+  for (const date of dates) {
+    let shares = 0;
+    let value = 0;
+    const events: ValueEvent[] = [];
+    for (const s of series) {
+      for (; s.d < s.deltas.length && s.deltas[s.d]!.date <= date; s.d++) {
+        const delta = s.deltas[s.d]!;
+        s.held += delta.shares;
+        if (delta.event) events.push(delta.event);
+      }
+      while (s.q < s.quotes.length && s.quotes[s.q]!.date <= date) s.close = s.quotes[s.q++]!.close;
+      const held = Math.max(0, s.held);
+      shares += held;
+      if (s.close != null) value += held * s.close;
+    }
+    points.push({ date, shares: roundTo(shares, 4), value: roundMoney(value), events });
+  }
+  return { points, unpriced: unpriced.sort() };
 }
 
 // ------------------------------------------------------------------ ESPP table

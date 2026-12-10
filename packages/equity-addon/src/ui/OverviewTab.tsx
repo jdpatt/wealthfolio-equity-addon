@@ -1,21 +1,27 @@
-import { useMemo, type ReactNode } from "react";
-import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { Badge, Card, CardContent, GainAmount, GainPercent, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, useAmountFormatting } from "@wealthfolio/ui";
+import { useMemo, useState, type ReactNode } from "react";
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { AnimatedToggleGroup, Badge, Button, Card, CardContent, GainAmount, GainPercent, Icons, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, useAmountFormatting } from "@wealthfolio/ui";
 import { daysBetween } from "equity-core";
-import { displayCurrency, fmtCurrency, fmtCurrency0, fmtDate, fmtMonthName, fmtShares } from "../format";
+import { displayCurrency, HIDDEN, valuesHidden, fmtCurrency, fmtCurrency0, fmtDate, fmtMonthName, fmtShares } from "../format";
 import { holdingRoute, priceFor } from "../prices";
 import {
   addMonths,
+  CHART_RANGES,
+  type ChartRange,
   type EventTimeline,
   eventTimeline,
   equityPosition,
   nextVest,
+  ownedValueHistory,
+  rangeStart,
   snoozedCount,
   type EquityPosition,
   type SymbolQuote,
   unvestedRows,
   upcomingEvents,
   type UpcomingEvent,
+  type ValueEventKind,
+  type ValuePoint,
   type UpcomingKind,
   vestIncomeByYear,
   type VestIncomeYear,
@@ -37,6 +43,7 @@ export function OverviewTab({ data, prices, pricing, today, runtime, sync }: Tab
   const upcoming = useMemo(() => upcomingEvents(data.awards, data.offerings, pricing), [data.awards, data.offerings, pricing]);
   const timeline = useMemo(() => eventTimeline(data.awards, data.offerings, pricing), [data.awards, data.offerings, pricing]);
   const income = useMemo(() => vestIncomeByYear(data.awards, pricing), [data.awards, pricing]);
+  const history = useMemo(() => ownedValueHistory(data.awards, data.offerings, data.sales, prices), [data.awards, data.offerings, data.sales, prices]);
 
   return (
     <div className="space-y-4">
@@ -77,6 +84,7 @@ export function OverviewTab({ data, prices, pricing, today, runtime, sync }: Tab
               <ComingUpCard events={upcoming} />
             </div>
           </div>
+          {history.points.length > 0 ? <ValueHistoryCard points={history.points} unpriced={history.unpriced} today={today} /> : null}
           {data.awards.length > 0 ? (
             <FutureVesting rows={unvested.rows} today={today} excluded={unvested.excludedCount} hidden={unvested.excludedRows} leave={data.settings.leaveDate} />
           ) : null}
@@ -100,8 +108,8 @@ function QuoteChip({ quote: q, route, navigate }: { quote: SymbolQuote; route: s
         {q.name ? <span className="text-muted-foreground max-w-48 truncate">{q.name}</span> : null}
       </div>
       <div className="flex items-baseline justify-end gap-2 text-sm tabular-nums">
-        <span className="font-semibold">{q.price == null ? "No price" : formatPrice(q.price, currency)}</span>
-        {q.change != null ? <GainAmount value={q.change} currency={currency} className="text-xs" /> : null}
+        <span className="font-semibold">{q.price == null ? "No price" : valuesHidden() ? HIDDEN : formatPrice(q.price, currency)}</span>
+        {q.change != null && !valuesHidden() ? <GainAmount value={q.change} currency={currency} className="text-xs" /> : null}
         {q.changePct != null ? <GainPercent value={q.changePct} className="text-xs" /> : null}
       </div>
     </div>
@@ -249,6 +257,147 @@ function NextVestCard({ next }: { next: ReturnType<typeof nextVest> }) {
   );
 }
 
+const PAST_RANGE_ITEMS = CHART_RANGES.map((r) => ({ value: r, label: r, "aria-label": r === "All" ? "All time" : `Past ${r}` }));
+/** Letters and colours like Wealthfolio's activity markers (B buy, S sell, T transfer). */
+const EVENT: Record<ValueEventKind, { label: string; letter: string; fill: string; text: string }> = {
+  vest: { label: "RSU vest", letter: "V", fill: "var(--success)", text: "var(--success-foreground)" },
+  purchase: { label: "ESPP purchase", letter: "P", fill: "var(--info)", text: "var(--info-foreground)" },
+  sale: { label: "Sale", letter: "S", fill: "var(--destructive)", text: "var(--destructive-foreground)" },
+  moved: { label: "Moved out", letter: "T", fill: "var(--primary)", text: "var(--primary-foreground)" },
+};
+
+/** Wealthfolio's history-chart marker: a faint halo, a filled circle and a bold letter. */
+function EventMarker({ cx, cy, kind }: { cx?: number | string; cy?: number | string; kind: ValueEventKind }) {
+  const e = EVENT[kind];
+  return (
+    <g style={{ pointerEvents: "none" }} transform={`translate(${cx ?? 0}, ${cy ?? 0})`}>
+      <circle r={12} fill={e.fill} opacity={0.14} />
+      <circle r={8} fill={e.fill} stroke="var(--background)" strokeWidth={1.5} />
+      <text x={0} y={0} textAnchor="middle" dominantBaseline="central" fill={e.text} fontSize={10} fontWeight="bold">
+        {e.letter}
+      </text>
+    </g>
+  );
+}
+
+function EventLetter({ kind, small }: { kind: ValueEventKind; small?: boolean }) {
+  const e = EVENT[kind];
+  return (
+    <span className={`inline-flex shrink-0 items-center justify-center rounded-full font-bold ${small ? "size-3.5 text-[8px]" : "size-4 text-[10px]"}`} style={{ backgroundColor: e.fill, color: e.text }} aria-hidden="true">
+      {e.letter}
+    </span>
+  );
+}
+
+/** Value of the owned shares over time, like Wealthfolio's holding chart, with a dot on each vest, purchase and sale. */
+function ValueHistoryCard({ points, unpriced, today }: { points: readonly ValuePoint[]; unpriced: readonly string[]; today: string }) {
+  const [range, setRange] = useState<ChartRange>("1Y");
+  const [markers, setMarkers] = useState(true);
+  const shown = useMemo(() => {
+    const from = rangeStart(range, today);
+    return (from ? points.filter((p) => p.date >= from) : points) as ValuePoint[];
+  }, [points, range, today]);
+  const last = shown[shown.length - 1];
+  const kinds = markers ? (Object.keys(EVENT) as ValueEventKind[]).filter((k) => shown.some((p) => p.events.some((e) => e.kind === k))) : [];
+  return (
+    <Card>
+      <CardContent className="space-y-4 pt-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <CardHeading kicker="Value over time" title="Owned shares" />
+            <div className="text-2xl font-bold tabular-nums" aria-live="polite">
+              {last ? fmtCurrency(last.value) : "No data in this range"}
+            </div>
+            <div className="text-muted-foreground text-xs">
+              {last ? `${fmtShares(last.shares)} shares on ${fmtDate(last.date)}` : null}
+              {unpriced.length ? `${last ? " · " : ""}leaves out ${unpriced.join(", ")} (no price history)` : null}
+            </div>
+          </div>
+          <div className="flex flex-col items-end gap-2">
+            <div className="flex items-center gap-2">
+              <Button
+                variant={markers ? "default" : "secondary"}
+                size="icon-xs"
+                className={`rounded-full ${markers ? "" : "bg-secondary/50"}`}
+                onClick={() => setMarkers((m) => !m)}
+                aria-pressed={markers}
+                aria-label={markers ? "Hide event markers" : "Show event markers"}
+                title={markers ? "Hide event markers" : "Show event markers"}
+              >
+                <Icons.History className="size-5" />
+              </Button>
+              <AnimatedToggleGroup<ChartRange> variant="default" size="sm" rounded="full" className="bg-muted/60 p-1" items={PAST_RANGE_ITEMS} value={range} onValueChange={setRange} aria-label="Chart range" />
+            </div>
+            {kinds.length ? (
+              <ul className="text-muted-foreground flex flex-wrap justify-end gap-x-4 gap-y-1 text-xs">
+                {kinds.map((k) => (
+                  <li key={k} className="flex items-center gap-1.5">
+                    <EventLetter kind={k} />
+                    {EVENT[k].label}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        </div>
+        {last ? (
+          <div className="h-64 w-full" role="img" aria-label={`Owned value from ${fmtDate(shown[0]!.date)} to ${fmtDate(last.date)}, now ${fmtCurrency(last.value)}`}>
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={shown} margin={{ top: 12, right: 12, bottom: 12, left: 12 }}>
+                <defs>
+                  <linearGradient id="equity-owned-value-fill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="var(--gain)" stopOpacity={0.2} />
+                    <stop offset="95%" stopColor="var(--gain)" stopOpacity={0.1} />
+                  </linearGradient>
+                </defs>
+                <XAxis hide dataKey="date" type="category" />
+                <YAxis hide type="number" domain={["auto", "auto"]} />
+                <Tooltip
+                  content={({ active, payload }) => {
+                    const p = active ? (payload?.[0]?.payload as ValuePoint | undefined) : undefined;
+                    if (!p) return null;
+                    return (
+                      <div className="bg-popover text-popover-foreground grid gap-1 rounded-md border p-2 text-xs shadow-md">
+                        <div className="text-muted-foreground">{fmtDate(p.date)}</div>
+                        <div className="text-base font-bold tabular-nums">{fmtCurrency(p.value)}</div>
+                        <div className="tabular-nums">{fmtShares(p.shares)} shares</div>
+                        {p.events.length ? (
+                          <ul className="grid gap-0.5 border-t pt-1">
+                            {p.events.map((e, i) => (
+                              <li key={i} className="flex items-center gap-1.5">
+                                <EventLetter kind={e.kind} small />
+                                <span>
+                                  {EVENT[e.kind].label} {fmtDate(e.date)}
+                                </span>
+                                <span className="text-muted-foreground ms-auto ps-2 tabular-nums">
+                                  {e.kind === "sale" || e.kind === "moved" ? "−" : "+"}
+                                  {fmtShares(e.shares)} {e.symbol}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
+                      </div>
+                    );
+                  }}
+                />
+                <Area type="monotone" dataKey="value" stroke="var(--gain)" fill="url(#equity-owned-value-fill)" fillOpacity={1} isAnimationActive={false} />
+                {markers
+                  ? shown.flatMap((p) =>
+                      p.events.map((e, i) => <ReferenceDot key={`${p.date}-${i}`} x={p.date} y={p.value} r={10} shape={(props: { cx?: number | string; cy?: number | string }) => <EventMarker {...props} kind={e.kind} />} />),
+                    )
+                  : null}
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        ) : (
+          <Notice>Nothing owned in this range.</Notice>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 const KIND: Record<UpcomingKind, { label: string; variant: "outline" | "secondary" | "success-subtle" }> = {
   vest: { label: "RSU vest", variant: "outline" },
   purchase: { label: "ESPP purchase", variant: "secondary" },
@@ -292,7 +441,7 @@ function VestIncomePanel({ years, thisYear, leave }: { years: readonly VestIncom
           <BarChart data={years as VestIncomeYear[]} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
             <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="var(--border)" />
             <XAxis dataKey="year" tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} />
-            <YAxis tickFormatter={(v: number) => fmtCurrency0(v)} tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} width={64} />
+            <YAxis tickFormatter={(v: number) => fmtCurrency0(v)} tick={valuesHidden() ? false : { fontSize: 11, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} width={64} />
             <Tooltip
               cursor={{ fill: "var(--muted)", opacity: 0.4 }}
               content={({ active, payload }) => {

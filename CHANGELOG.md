@@ -4,6 +4,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-10
+
+### Added
+- Overview: a Value over time card before Future vesting. It plots the market value of the shares you own on each day with a price, with a range switcher (3M to All). Lettered markers show RSU vests (V), ESPP purchases (P), sales (S) and moves out (T); the History button hides them. Symbols with only a manual price are left out.
+- An eye button in the page header hides amounts, prices and share counts on every tab, like Wealthfolio's. Dialogs still show values, so you see what you confirm or edit. The setting is kept by the add-on; it is not linked to Wealthfolio's own eye button.
+
+### Changed
+- Awards: the Future vesting chart and the month-grouped vesting schedule card are gone (the chart is on the Overview). Each award row has a chevron that opens its upcoming vests.
+
 ## [0.8.1] - 2026-12-10
 
 ### Added

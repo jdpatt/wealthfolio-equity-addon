@@ -7,6 +7,8 @@ import { App } from "./ui/App";
 import { ADDON_ID, ROUTE_PATH, localToday, sidebarLabel } from "./viewModel";
 
 const ICON = "chart-line" as const;
+/** The eye toggle: a view preference, outside the exported data. */
+const HIDE_VALUES_KEY = "eq:ui:hideValues";
 
 /** `today` is injectable for tests; the host calls the default export with only the context. */
 export const createEnable = (today: () => string = () => localToday()): AddonEnableFunction => async (ctx: AddonContext) => {
@@ -14,7 +16,8 @@ export const createEnable = (today: () => string = () => localToday()): AddonEna
   const logErr = (m: string) => ctx.api.logger.error(`[equity] ${m}`);
   let disposed = false;
 
-  const repo = new EquityRepository(makeKv(ctx.api.storage), { addonId: ADDON_ID });
+  const kv = makeKv(ctx.api.storage);
+  const repo = new EquityRepository(kv, { addonId: ADDON_ID });
   const prices = new PriceService({
     accounts: ctx.api.accounts,
     portfolio: ctx.api.portfolio,
@@ -36,6 +39,14 @@ export const createEnable = (today: () => string = () => localToday()): AddonEna
   const boot = await runBoot(repo, today(), logErr);
   if (!boot.ok) ctx.api.toast.error(`Equity: could not read stored data. ${boot.error ?? ""}`.trim());
 
+  // Read before the page can mount, so hidden values never flash on open.
+  let hideValues = false;
+  try {
+    hideValues = (await kv.get(HIDE_VALUES_KEY)) === "true";
+  } catch (e) {
+    logErr(`hide-values setting unreadable: ${String(e)}`);
+  }
+
   // One host listener fans out to whichever page instance is mounted.
   const portfolioListeners = new Set<() => void>();
   const runtime: Runtime = {
@@ -46,6 +57,13 @@ export const createEnable = (today: () => string = () => localToday()): AddonEna
     log,
     setAwaiting: setLabel,
     navigate: (route) => ctx.api.navigation.navigate(route),
+    hideValues: {
+      get: () => hideValues,
+      set: (on) => {
+        hideValues = on;
+        return kv.set(HIDE_VALUES_KEY, String(on));
+      },
+    },
     onPortfolioUpdated(fn) {
       portfolioListeners.add(fn);
       return () => void portfolioListeners.delete(fn);

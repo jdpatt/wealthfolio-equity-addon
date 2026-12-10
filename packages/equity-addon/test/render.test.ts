@@ -7,6 +7,7 @@ import { EquityRepository, type SaleEvent, type Settings } from "equity-core";
 import { makeKv } from "../src/kv";
 import { runBoot } from "../src/boot";
 import { PriceService, type Runtime } from "../src/runtime";
+import { HIDDEN, setHidden, shown } from "../src/format";
 import { AwardsTab } from "../src/ui/AwardsTab";
 import { EsppTab } from "../src/ui/EsppTab";
 import { ActivityTab } from "../src/ui/ActivityTab";
@@ -37,7 +38,7 @@ async function props(): Promise<TabProps> {
     { ACME: { symbol: "ACME", assetId: null, quotes: [], status: "missing", lookupFailed: false, cachedAt: null, cachedQuotes: [], currency: null } },
     settings.manualPrices,
   );
-  const runtime = { repo, today: () => TODAY, bootError: null, prices: new PriceService({} as never), listAccounts: async () => [], activities: {} as never, addonId: "equity-comp", setAwaiting: () => {}, log: () => {}, navigate: async () => {}, holdings: async () => [], onPortfolioUpdated: () => () => {} } as Runtime;
+  const runtime = { repo, today: () => TODAY, bootError: null, prices: new PriceService({} as never), listAccounts: async () => [], activities: {} as never, addonId: "equity-comp", setAwaiting: () => {}, log: () => {}, navigate: async () => {}, holdings: async () => [], onPortfolioUpdated: () => () => {}, hideValues: { get: () => false, set: async () => {} } } as Runtime;
   const noop = async () => {};
   const actions: Actions = { saveAward: noop, deleteAward: noop, saveOffering: noop, deleteOffering: noop, saveSettings: noop as (s: Settings) => Promise<void>, replaceVest: noop, reload: noop, refreshPrices: noop, applyLotChanges: noop, setNotTracked: noop, removeSale: noop, logToWealthfolio: async () => [], sellInWealthfolio: async () => "", applySplit: noop, undoSplit: noop, forgetSplit: noop, unmapSale: noop };
   const open: Openers = { editAward: () => {}, deleteAward: () => {}, editOffering: () => {}, deleteOffering: () => {} };
@@ -82,6 +83,31 @@ async function props(): Promise<TabProps> {
 }
 
 /** Server-render smoke test: each tab renders from the synthetic ACME fixture and shows its landmarks. */
+describe("hidden values", () => {
+  it("Overview shows no amount or share count while hidden", async () => {
+    setHidden(true);
+    try {
+      const out = html(OverviewTab, await props());
+      expect(out).toContain(HIDDEN);
+      expect(out).not.toMatch(/\$\d/);
+      expect(out).not.toMatch(/\d shares/);
+    } finally {
+      setHidden(false);
+    }
+  });
+});
+
+describe("dialogs while hidden", () => {
+  it("dialog formatters still show values", () => {
+    setHidden(true);
+    try {
+      expect([shown.fmtShares(78), shown.fmtPrice(12.5), shown.fmtCurrency(1234.5)]).toEqual(["78", "12.50", "$1,234.50"]);
+    } finally {
+      setHidden(false);
+    }
+  });
+});
+
 describe("tab render smoke", () => {
   it("Overview: needs-input cards, equity donut card, breakdown table, next vest", async () => {
     const out = html(OverviewTab, await props());
@@ -103,13 +129,15 @@ describe("tab render smoke", () => {
 
   it("Awards: unvested total, chart controls, month-grouped table with the required columns", async () => {
     const out = html(AwardsTab, await props());
-    expect(out).toContain("Unvested total");
-    for (const t of ["Shares", "Market value", "3M", "6M", "1Y", "2Y", "3Y", "4Y", "All"]) expect(out).toContain(t);
-    for (const c of ["Vested shares", "Unvested shares", "Vesting date", "Quantity", "Current market value", "Award date", "Symbol", "Award ID", "Type"]) expect(out).toContain(c);
-    expect(out).toContain("RSU");
+    expect(out).not.toContain("Unvested total"); // the chart lives on the Overview tab
+    expect(out).not.toContain("Future vesting details");
+    for (const c of ["Vested shares", "Unvested shares", "Award date", "Symbol", "Award ID"]) expect(out).toContain(c);
     expect(out).toContain("A-1001");
-    expect(out).toMatch(/(January|February|March|April|May|June|July|August|September|October|November|December) 20\d\d/);
     expect(out).toContain("Actions for award A-1001");
+    // Each award's schedule starts collapsed behind a toggle.
+    expect(out).toContain("Show vesting schedule for award A-1001");
+    expect(out).toContain('aria-expanded="false"');
+    expect(out).not.toContain("Vesting date");
   });
 
   it("Overview: review list asks for the account and lists deliveries not in Wealthfolio", async () => {

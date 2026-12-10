@@ -57,7 +57,7 @@ import {
   type VestEvent,
 } from "equity-core";
 import { listActivities, toAccountActivity, writableAccounts, writeLotNote, type HostAccount, type HostActivity } from "../activities";
-import { fmtCurrency, fmtDate, fmtPrice, fmtShares } from "../format";
+import { fmtCurrency, fmtDate, fmtPrice, fmtShares, shown } from "../format";
 import { heldMismatches, holdingLabel, lotsView, splitDecision, splitLabel, todoItems, type DuePurchase, type LotsView, type SkippedItem, type TodoItem } from "../lotsView";
 import type { Runtime } from "../runtime";
 import { currentPriceFor, describeError, needsInput, parseNumber, parseWithholding, snoozeVest, vestRow, withholdingFor, withholdingBuckets, withholdingText, type PricingCtx, type WithholdingText } from "../viewModel";
@@ -430,10 +430,10 @@ export function useSync(p: {
             <ul className="space-y-1 text-sm">
               {confirmLog.map((g) => (
                 <li key={g.id} className="tabular-nums">
-                  {fmtDate(g.date)}: {fmtShares(g.shares)} {g.symbol} at {fmtPrice(g.unitPrice)} ({g.type === "espp" ? "ESPP purchase" : "RSU vest"})
+                  {fmtDate(g.date)}: {shown.fmtShares(g.shares)} {g.symbol} at {shown.fmtPrice(g.unitPrice)} ({g.type === "espp" ? "ESPP purchase" : "RSU vest"})
                   {g.lots
                     .filter((l) => l.cover)
-                    .map((l) => `, then a sale of ${fmtShares(l.cover!.shares)} at ${fmtPrice(l.cover!.price)} to cover tax`)
+                    .map((l) => `, then a sale of ${shown.fmtShares(l.cover!.shares)} at ${shown.fmtPrice(l.cover!.price)} to cover tax`)
                     .join("")}
                 </li>
               ))}
@@ -536,7 +536,7 @@ export function useSync(p: {
                 await actions.sellInWealthfolio(okAccount, row);
                 setSellLot(null);
                 await read();
-                setMsg({ kind: "success", text: `Sold ${fmtShares(row.quantity)} ${row.symbol} from the ${fmtDate(sellLot.acquired)} ${lotName(sellLot)} in ${okAccount.name}. You can edit or delete it in Wealthfolio.` });
+                setMsg({ kind: "success", text: `Sold ${shown.fmtShares(row.quantity)} ${row.symbol} from the ${fmtDate(sellLot.acquired)} ${lotName(sellLot)} in ${okAccount.name}. You can edit or delete it in Wealthfolio.` });
               }}
             />
           ) : null}
@@ -571,7 +571,7 @@ export function useSync(p: {
               onSave={async (sale) => {
                 await actions.applyLotChanges({ sales: [sale] });
                 setHandLot(null);
-                setMsg({ kind: "success", text: `Recorded the ${fmtDate(sale.sellDate)} ${sale.kind === "moved" ? "move" : "sale"} of ${fmtShares(sale.shares)} shares. Nothing changed in Wealthfolio.` });
+                setMsg({ kind: "success", text: `Recorded the ${fmtDate(sale.sellDate)} ${sale.kind === "moved" ? "move" : "sale"} of ${shown.fmtShares(sale.shares)} shares. Nothing changed in Wealthfolio.` });
               }}
             />
           ) : null}
@@ -584,7 +584,7 @@ export function useSync(p: {
             <AlertDialogTitle>Mark this ESPP purchase as received?</AlertDialogTitle>
             <AlertDialogDescription>
               {receive?.purchase
-                ? `${fmtShares(receive.purchase.shares)} ${receive.symbol} bought ${fmtDate(receive.purchase.purchaseDate)} at ${fmtPrice(receive.purchase.price)} (purchase FMV ${fmtPrice(receive.purchase.purchaseFmv)}). If your broker shows other values, cancel and edit the offering on the ESPP tab first. This changes only the addon.`
+                ? `${shown.fmtShares(receive.purchase.shares)} ${receive.symbol} bought ${fmtDate(receive.purchase.purchaseDate)} at ${shown.fmtPrice(receive.purchase.price)} (purchase FMV ${shown.fmtPrice(receive.purchase.purchaseFmv)}). If your broker shows other values, cancel and edit the offering on the ESPP tab first. This changes only the addon.`
                 : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -752,8 +752,11 @@ const targetOfLot = (lot: Lot): LinkTarget => ({
   exclude: lot.activityIds,
 });
 
-export const describeActivity = (a: AccountActivity) =>
-  `${a.type === "BUY" ? "Buy" : a.type === "TRANSFER_IN" ? "Transfer in" : a.type} ${fmtDate(a.date)}, ${fmtShares(a.quantity)} sh at ${fmtPrice(a.unitPrice)}${a.comment ? ` (${a.comment})` : ""}`;
+/** `inDialog`: values are always shown (see `shown`). */
+export const describeActivity = (a: AccountActivity, inDialog = false) => {
+  const f = inDialog ? shown : { fmtShares, fmtPrice };
+  return `${a.type === "BUY" ? "Buy" : a.type === "TRANSFER_IN" ? "Transfer in" : a.type} ${fmtDate(a.date)}, ${f.fmtShares(a.quantity)} sh at ${f.fmtPrice(a.unitPrice)}${a.comment ? ` (${a.comment})` : ""}`;
+};
 
 /** `g`: the delivery the candidate is for; a candidate for one of its several lots says so. */
 export const describeCandidate = (c: LinkCandidate, g?: DeliveryGroup) =>
@@ -903,7 +906,7 @@ function RecordVestBody(p: { award: Award; vest: VestEvent; pricing: PricingCtx;
           Record the {award.symbol} vest on {fmtDate(vest.vestDate)}
         </DialogTitle>
         <DialogDescription>
-          Award ID {award.awardNumber?.trim() || award.id}. Forecast {fmtShares(vest.shares)} shares, about {fmtShares(row.withheld)} withheld for tax. Enter what your
+          Award ID {award.awardNumber?.trim() || award.id}. Forecast {shown.fmtShares(vest.shares)} shares, about {shown.fmtShares(row.withheld)} withheld for tax. Enter what your
           broker shows. This updates only the addon; adding the shares to Wealthfolio is the next step in the review list.
         </DialogDescription>
       </DialogHeader>
@@ -988,7 +991,7 @@ function BeforeHistoryBody(p: {
         </DialogTitle>
         <DialogDescription>
           {b.opening.length
-            ? `Wealthfolio's history for this account starts with ${b.opening.map((o) => `${fmtShares(o.quantity)} shares on ${fmtDate(o.date)}${o.comment ? ` ("${o.comment}")` : ""}`).join(" and ")}. Enter how many shares of each that included; leave the others empty. Everything else counts as sold or moved before then.`
+            ? `Wealthfolio's history for this account starts with ${b.opening.map((o) => `${shown.fmtShares(o.quantity)} shares on ${fmtDate(o.date)}${o.comment ? ` ("${o.comment}")` : ""}`).join(" and ")}. Enter how many shares of each that included; leave the others empty. Everything else counts as sold or moved before then.`
             : "None of these were in the account when its history starts. Save to count them as sold or moved before then."}
         </DialogDescription>
       </DialogHeader>
@@ -1000,12 +1003,12 @@ function BeforeHistoryBody(p: {
             type="number"
             value={qty[l.key] ?? ""}
             onChange={(v) => setQty({ ...qty, [l.key]: v })}
-            hint={`${fmtShares(l.shares)} received`}
+            hint={`${shown.fmtShares(l.shares)} received`}
           />
         ))}
       </div>
       <div className={`text-sm tabular-nums ${Math.abs(total - b.openingShares) < 1e-6 ? "text-success" : "text-muted-foreground"}`}>
-        {fmtShares(total)} of {fmtShares(b.openingShares)} shares
+        {shown.fmtShares(total)} of {shown.fmtShares(b.openingShares)} shares
       </div>
       <ErrorList errors={errors} />
       <DialogFooter>
@@ -1064,7 +1067,7 @@ function RecordPurchaseBody(p: { due: DuePurchase; onClose: () => void; onSave: 
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="Shares bought" type="number" value={shares} onChange={setShares} />
         <Field label="Purchase FMV" type="number" value={fmv} onChange={setFmv} />
-        <Field label="Price paid per share" type="number" value={price} onChange={setPrice} placeholder={computed == null ? "" : String(computed)} hint={computed == null ? undefined : `Empty uses ${fmtPrice(computed)}`} />
+        <Field label="Price paid per share" type="number" value={price} onChange={setPrice} placeholder={computed == null ? "" : String(computed)} hint={computed == null ? undefined : `Empty uses ${shown.fmtPrice(computed)}`} />
       </div>
       <ErrorList errors={errors} />
       <DialogFooter>
@@ -1178,8 +1181,8 @@ function SellBody(p: { lot: Lot; held: number; price: number | null; today: ISOD
         <DialogHeader>
           <DialogTitle>Sell in Wealthfolio?</DialogTitle>
           <DialogDescription>
-            Adds a sale to {p.account}: {fmtShares(row.quantity)} {row.symbol} on {fmtDate(row.date)} at {fmtPrice(row.unitPrice)}
-            {row.fee ? `, fee ${fmtCurrency(row.fee)}` : ""}, proceeds {fmtCurrency(row.amount ?? 0)}. This records the sale; it does not place an order. Your holdings
+            Adds a sale to {p.account}: {shown.fmtShares(row.quantity)} {row.symbol} on {fmtDate(row.date)} at {shown.fmtPrice(row.unitPrice)}
+            {row.fee ? `, fee ${shown.fmtCurrency(row.fee)}` : ""}, proceeds {shown.fmtCurrency(row.amount ?? 0)}. This records the sale; it does not place an order. Your holdings
             and cash in Wealthfolio change. The comment carries the lot note {row.comment}.
           </DialogDescription>
         </DialogHeader>
@@ -1203,13 +1206,13 @@ function SellBody(p: { lot: Lot; held: number; price: number | null; today: ISOD
           Sell from the {fmtDate(lot.acquired)} {lotName(lot)}
         </DialogTitle>
         <DialogDescription>
-          {fmtShares(p.held)} {lot.symbol} held, cost {fmtPrice(lot.cost)} per share. Sell all or part. You confirm before anything is written.
+          {shown.fmtShares(p.held)} {lot.symbol} held, cost {shown.fmtPrice(lot.cost)} per share. Sell all or part. You confirm before anything is written.
         </DialogDescription>
       </DialogHeader>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Date" type="date" value={date} onChange={setDate} />
-        <Field label="Shares" type="number" value={shares} onChange={setShares} hint={`Up to ${fmtShares(p.held)}`} />
-        <Field label="Price per share" type="number" value={price} onChange={setPrice} hint={p.price == null ? undefined : `Current ${fmtPrice(p.price)}`} />
+        <Field label="Shares" type="number" value={shares} onChange={setShares} hint={`Up to ${shown.fmtShares(p.held)}`} />
+        <Field label="Price per share" type="number" value={price} onChange={setPrice} hint={p.price == null ? undefined : `Current ${shown.fmtPrice(p.price)}`} />
         <Field label="Fee" type="number" value={fee} onChange={setFee} />
       </div>
       <ErrorList errors={errors} />
@@ -1241,7 +1244,7 @@ function HandSaleBody(p: { lot: Lot; held: number; today: ISODate; onClose: () =
     const pr = moved ? null : parseNumber(price);
     const errs: string[] = [];
     if (s == null) errs.push("Shares must be a number.");
-    else if (s > p.held + 1e-9) errs.push(`Only ${fmtShares(p.held)} shares of this lot are held.`);
+    else if (s > p.held + 1e-9) errs.push(`Only ${shown.fmtShares(p.held)} shares of this lot are held.`);
     if (!moved && pr == null) errs.push("Enter the sale price per share.");
     const r = errs.length ? null : handSale(lot, { date, shares: s!, price: pr, note: note.trim() || undefined });
     if (typeof r === "string") errs.push(r);
@@ -1264,7 +1267,7 @@ function HandSaleBody(p: { lot: Lot; held: number; today: ISODate; onClose: () =
           Record a {moved ? "move" : "sale"} of the {fmtDate(lot.acquired)} {lotName(lot)}
         </DialogTitle>
         <DialogDescription>
-          For shares that left outside the equity account, so Wealthfolio has no activity for it. {fmtShares(p.held)} {lot.symbol} held. This changes only the addon.
+          For shares that left outside the equity account, so Wealthfolio has no activity for it. {shown.fmtShares(p.held)} {lot.symbol} held. This changes only the addon.
         </DialogDescription>
       </DialogHeader>
       <SwitchField label="Moved out, not sold" checked={moved} onChange={setMoved} hint="No proceeds and no gain or loss; the shares stop counting as owned here." />
@@ -1332,8 +1335,8 @@ function PickLotsBody({ sale, view, onClose, onSave }: { sale: AccountActivity; 
         </DialogTitle>
         <DialogDescription>
           {sale.type === "TRANSFER_OUT"
-            ? `${fmtShares(sale.quantity)} ${sale.symbol} moved out of the account. Enter the shares taken from each vest or purchase. They stop counting as owned here, with no gain or loss.`
-            : `${fmtShares(sale.quantity)} ${sale.symbol} sold at ${fmtPrice(sale.unitPrice)}. Enter the shares taken from each vest or purchase, as chosen at your broker.`}
+            ? `${shown.fmtShares(sale.quantity)} ${sale.symbol} moved out of the account. Enter the shares taken from each vest or purchase. They stop counting as owned here, with no gain or loss.`
+            : `${shown.fmtShares(sale.quantity)} ${sale.symbol} sold at ${shown.fmtPrice(sale.unitPrice)}. Enter the shares taken from each vest or purchase, as chosen at your broker.`}
         </DialogDescription>
       </DialogHeader>
       {choices.length === 0 ? <Notice kind="warning">No held shares of {sale.symbol} were acquired on or before this sale.</Notice> : null}
@@ -1345,7 +1348,7 @@ function PickLotsBody({ sale, view, onClose, onSave }: { sale: AccountActivity; 
             type="number"
             value={qty[l.key] ?? ""}
             onChange={(v) => setQty({ ...qty, [l.key]: v })}
-            hint={`${fmtShares(view.held.get(l.key) ?? 0)} held · cost ${fmtPrice(l.cost)}`}
+            hint={`${shown.fmtShares(view.held.get(l.key) ?? 0)} held · cost ${shown.fmtPrice(l.cost)}`}
           />
         ))}
       </div>
@@ -1382,7 +1385,7 @@ function LinkDialog({ target, activities, onClose, onLink }: { target: LinkTarge
             <DialogHeader>
               <DialogTitle>Link the {target.title}</DialogTitle>
               <DialogDescription>
-                {fmtShares(target.shares)} {target.symbol} received. Pick the Wealthfolio activity that records these shares, nearest date first. One activity can cover
+                {shown.fmtShares(target.shares)} {target.symbol} received. Pick the Wealthfolio activity that records these shares, nearest date first. One activity can cover
                 several, such as an opening position. Nothing changes in Wealthfolio.
               </DialogDescription>
             </DialogHeader>
@@ -1390,7 +1393,7 @@ function LinkDialog({ target, activities, onClose, onLink }: { target: LinkTarge
             <ul className="space-y-2">
               {choices.map((a) => (
                 <li key={a.id} className="flex items-center justify-between gap-3 text-sm">
-                  <span className="tabular-nums">{describeActivity(a)}</span>
+                  <span className="tabular-nums">{describeActivity(a, true)}</span>
                   <Button size="sm" variant="outline" onClick={() => onLink(target, a)}>
                     Link
                   </Button>

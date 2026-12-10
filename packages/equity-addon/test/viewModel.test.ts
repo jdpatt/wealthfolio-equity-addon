@@ -10,6 +10,7 @@ import {
   awardToForm,
   cumulativeSeries,
   equityPosition,
+  ownedValueHistory,
   currencyFor,
   esppRows,
   trackedCurrencies,
@@ -18,7 +19,6 @@ import {
   withholdingBuckets,
   esppStatus,
   expectedPurchases,
-  groupByMonth,
   nextVest,
   upcomingEvents,
   eventTimeline,
@@ -366,6 +366,45 @@ describe("equityPosition (owned vs unvested)", () => {
   });
 });
 
+describe("ownedValueHistory", () => {
+  it("values the shares held on each quote date at that close, less sales up to that date", () => {
+    const rsuLot = awardA.vests.find((v) => v.status === "confirmed")!;
+    const h = ownedValueHistory([awardA, awardB], [offeringX], [{ id: "s1", sourceType: "rsu", sourceId: rsuLot.id, sellDate: "2026-11-15", shares: 28, sellPrice: 50, activityId: "x" }], prices);
+    expect(h.points).toEqual([
+      {
+        date: "2026-10-30", // 78 vested + 10 + 5 ESPP, at 40
+        shares: 93,
+        value: 3720,
+        events: [
+          { kind: "purchase", symbol: "ACME", date: "2025-04-30", shares: 5 },
+          { kind: "vest", symbol: "ACME", date: "2026-03-01", shares: 78 },
+          { kind: "purchase", symbol: "ACME", date: "2026-04-30", shares: 10 },
+        ],
+      },
+      { date: "2026-11-30", shares: 65, value: 2860, events: [{ kind: "sale", symbol: "ACME", date: "2026-11-15", shares: 28 }] }, // at 44
+    ]);
+    expect(h.unpriced).toEqual([]);
+  });
+  it("starts at the first acquisition and leaves out symbols without quote history", () => {
+    const late = mkAward({ id: "late", vests: [confirmed("z", "2026-11-01", 10, 0)] });
+    const h = ownedValueHistory([late, { ...awardA, symbol: "NOPE" }], [], [], prices);
+    expect(h.points).toEqual([{ date: "2026-11-30", shares: 10, value: 440, events: [{ kind: "vest", symbol: "ACME", date: "2026-11-01", shares: 10 }] }]);
+    expect(h.unpriced).toEqual(["NOPE"]);
+  });
+  it("marks no sell-to-cover or pre-tracking sales, but still subtracts them", () => {
+    const v = confirmed("z", "2026-10-01", 10, 0);
+    const late = mkAward({ id: "late", vests: [v] });
+    const h = ownedValueHistory([late], [], [
+      { id: "c", sourceType: "rsu", sourceId: v.id, sellDate: "2026-10-01", shares: 3, sellPrice: 40, cover: true },
+      { id: "b", sourceType: "rsu", sourceId: v.id, sellDate: "2026-10-01", shares: 2, sellPrice: 0, beforeTracking: true },
+    ], prices);
+    expect(h.points[0]).toMatchObject({ shares: 5, events: [{ kind: "vest", shares: 10 }] });
+  });
+  it("is empty with nothing owned", () => {
+    expect(ownedValueHistory([awardB], [], [], prices)).toEqual({ points: [], unpriced: [] });
+  });
+});
+
 describe("nextVest", () => {
   it("adds up the awards vesting on the earliest date, with a per-award line", () => {
     const n = nextVest([awardA, awardB], ctx())!;
@@ -434,20 +473,6 @@ describe("eventTimeline", () => {
     expect(t.lanes[0]!.washNow).toMatchObject({ from: "2026-10-02", to: "2026-12-01" });
     expect(t.lanes[0]!.marks.map((m) => m.kind)).toEqual(["vest", "qualifies", "vest", "qualifies"]);
     expect(t.lanes[0]!.wash.at(-1)).toMatchObject({ from: "2027-01-30", to: "2027-03-31" });
-  });
-});
-
-describe("groupByMonth", () => {
-  it("groups date-sorted rows by month with quantity and value subtotals", () => {
-    const g = groupByMonth(unvestedRows([awardA, awardB], ctx()).rows);
-    expect(g.map((x) => x.key)).toEqual(["2027-03", "2027-09", "2028-03", "2029-03"]);
-    expect(g[0]).toMatchObject({ shares: 180, value: 7920 });
-    expect(g[0]!.rows.map((r) => r.vest.id)).toEqual(["a", "e", "b"]);
-    expect(g[1]).toMatchObject({ shares: 100, value: 4400 });
-  });
-  it("has a null month value when any row in it is unpriced, and no groups for no rows", () => {
-    expect(groupByMonth(unvestedRows([{ ...awardB, symbol: "NOPE" }], ctx()).rows)[0]!.value).toBeNull();
-    expect(groupByMonth([])).toEqual([]);
   });
 });
 

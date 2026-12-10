@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Button, Card, CardContent, Label, Textarea } from "@wealthfolio/ui";
-import { fmtShares } from "../format";
+import { fmtCount } from "../format";
 import { describeError, previewImport, type ImportPreview } from "../viewModel";
 import type { Runtime } from "../runtime";
 import { copyText, Notice, type NoticeKind, SelectField } from "./parts";
@@ -42,7 +42,7 @@ export function DataPanel({ runtime, actions, taxSnapshot }: { runtime: Runtime;
     try {
       const text = await runtime.repo.exportJson();
       setExportText(text);
-      setExportMsg({ kind: "info", text: `Export ready (${fmtShares(text.length)} characters).` });
+      setExportMsg({ kind: "info", text: `Export ready (${fmtCount(text.length)} characters).` });
     } catch (e) {
       setExportMsg({ kind: "error", text: describeError(e) });
     }

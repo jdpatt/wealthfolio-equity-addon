@@ -9,8 +9,9 @@ A Wealthfolio addon that tracks RSU awards and ESPP purchases, and forecasts wha
   <img src="docs/wealthfolio-equity.png" alt="Example" width="75%">
 </div>
 
-- Overview: owned vs unvested shares (donut and breakdown), next vest, coming up, vest income by year (recorded and estimated), and a future-vesting chart.
-- Awards: vesting schedules per award, a month-grouped table, and a stepped chart of unvested shares or value.
+- Overview: owned vs unvested shares (donut and breakdown), next vest, coming up, vest income by year (recorded and estimated), the value of your owned shares over time with vests, purchases and sales marked, and a future-vesting chart.
+- Awards: vested shares, and your awards with each one's upcoming vests tucked under its row.
+- An eye button that hides amounts, prices and share counts on screen (dialogs still show them).
 - ESPP: offerings and purchases with subscription price, purchase FMV, purchase price, amount paid and qualifying status.
 - Needs-input prompts for vests whose date has passed: record actuals, snooze 7 days, or skip. The sidebar shows "Equity (N)".
 - Withholding split into three percents, income tax, regional tax and social (US: federal, state and other, such as Social Security and Medicare), with names you can change: global, with a per-award override of any of them, and kept with each recorded vest. The election is their sum. Share rounding.

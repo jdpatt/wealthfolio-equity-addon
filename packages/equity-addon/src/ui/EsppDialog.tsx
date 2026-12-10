@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@wealthfolio/ui";
 import { esppQualifyingDate, isIsoDate, type EsppOffering, type ISODate, type VestStatus } from "equity-core";
-import { fmtDate, fmtPrice } from "../format";
+import { fmtDate, shown } from "../format";
 import { computePurchasePrice, describeError, expectedPurchases, emptyEsppForm, formToOffering, newId, numText, offeringToForm, type EsppForm } from "../viewModel";
 import { ErrorList, Field, SelectField, SwitchField, submitOnEnter } from "./parts";
 
@@ -84,7 +84,7 @@ function EsppFormBody({ offering, defaultLookback, usRules, today, onClose, onSa
                   type="number"
                   value={r.price}
                   onChange={(v) => setRow(i, { price: v })}
-                  hint={auto != null ? `Computed: ${fmtPrice(auto)}` : "Blank = computed"}
+                  hint={auto != null ? `Computed: ${shown.fmtPrice(auto)}` : "Blank = computed"}
                 />
                 <Field label={`Purchase ${i + 1} shares`} type="number" value={r.shares} onChange={(v) => setRow(i, { shares: v })} />
                 <SelectField label={`Purchase ${i + 1} status`} value={r.status} options={STATUS_OPTIONS} onChange={(v) => setRow(i, { status: v })} className="sm:col-span-2" />

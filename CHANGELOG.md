@@ -2,8 +2,6 @@
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
-
 ## [0.9.0] - 2026-12-10
 
 ### Added
@@ -12,6 +10,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - Awards: the Future vesting chart and the month-grouped vesting schedule card are gone (the chart is on the Overview). Each award row has a chevron that opens its upcoming vests.
+
+### Removed
+- Migration of schema 1 and 2 data. Schema 3 is the only version read; older data and exports are refused. Open and save in 0.9.0 first, or re-export from it.
 
 ## [0.8.1] - 2026-12-10
 

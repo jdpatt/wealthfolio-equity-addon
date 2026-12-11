@@ -14,7 +14,7 @@
  * Single-writer assumption: index updates are read-modify-write with no locking.
  */
 import { yearOf, type ISODate } from "./dates.js";
-import type { Award, EsppOffering, SaleEvent, Settings, WithholdingSplit } from "./model.js";
+import type { Award, EsppOffering, SaleEvent, Settings } from "./model.js";
 import { DEFAULT_SETTINGS } from "./model.js";
 
 export interface KeyValueStore {
@@ -24,10 +24,7 @@ export interface KeyValueStore {
 }
 
 export const DEFAULT_MAX_VALUE_BYTES = 250_000;
-/**
- * 2 (0.6.0): withholding split into federal, state and other. 3 (0.8.0): those buckets renamed to income tax,
- * regional tax and social. Older data is migrated on read.
- */
+/** The only schema this build reads or writes. Older and newer data is refused. */
 export const CURRENT_SCHEMA_VERSION = 3;
 export const EXPORT_FORMAT = "equity-core-export";
 const KEY_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
@@ -60,7 +57,7 @@ export class ValueTooLargeError extends EquityStorageError {
 }
 export class UnsupportedSchemaError extends EquityStorageError {
   constructor(readonly found: unknown) {
-    super("unsupported-schema", `Unsupported schema version ${String(found)} (this build supports up to ${CURRENT_SCHEMA_VERSION})`);
+    super("unsupported-schema", `Unsupported schema version ${String(found)} (this build supports only ${CURRENT_SCHEMA_VERSION})`);
   }
 }
 export class StorageCorruptionError extends EquityStorageError {
@@ -207,7 +204,7 @@ export class EquityRepository {
     if (!idx) return emptyIndex();
     const v = idx.schemaVersion;
     if (typeof v !== "number" || !Number.isInteger(v) || v < 1) throw new StorageCorruptionError("Index has no valid schemaVersion");
-    if (v > CURRENT_SCHEMA_VERSION) throw new UnsupportedSchemaError(v);
+    if (v !== CURRENT_SCHEMA_VERSION) throw new UnsupportedSchemaError(v);
     return { ...emptyIndex(), ...idx, schemaVersion: v };
   }
 
@@ -228,8 +225,7 @@ export class EquityRepository {
 
   // ---------------------------------------------------------- awards
   async getAward(id: string): Promise<Award | null> {
-    const a = await this.getJson<Award>(Keys.award(id));
-    return a && normalizeAward(a);
+    return this.getJson<Award>(Keys.award(id));
   }
   async listAwards(): Promise<Award[]> {
     return this.loadMany((await this.getIndex()).awardIds, (id) => this.getAward(id));
@@ -408,7 +404,7 @@ export class EquityRepository {
    * Rebuilds the index from known ids: the union of ids already in the index and `candidates`,
    * keeping those whose record exists and dropping dangling ones. Sale chunk counts are re-probed
    * for indexed years plus `candidates.saleYears`. A corrupt/missing index is rebuilt from
-   * candidates alone. A future schema version still throws.
+   * candidates alone. A schema version other than the current one still throws.
    */
   async repairIndex(candidates: RepairCandidates = {}): Promise<RepairReport> {
     let old: EquityIndex;
@@ -477,7 +473,7 @@ export class EquityRepository {
   }
 
   /**
-   * Imports a bundle (object or JSON text). Rejects unknown/future schema versions before writing
+   * Imports a bundle (object or JSON text). Rejects any other schema version before writing
    * anything. mode "replace" (default) removes existing records absent from the bundle; "merge"
    * keeps them. Records are written first, the index last, stale records removed after.
    */
@@ -493,7 +489,7 @@ export class EquityRepository {
     if (!bundle || typeof bundle !== "object" || bundle.format !== EXPORT_FORMAT) throw new EquityStorageError("invalid-import", "Not an equity-core export");
     const v = bundle.schemaVersion;
     if (typeof v !== "number" || !Number.isInteger(v) || v < 1) throw new EquityStorageError("invalid-import", "Missing or invalid schemaVersion");
-    if (v > CURRENT_SCHEMA_VERSION) throw new UnsupportedSchemaError(v);
+    if (v !== CURRENT_SCHEMA_VERSION) throw new UnsupportedSchemaError(v);
     if (!Array.isArray(bundle.awards) || !Array.isArray(bundle.offerings) || typeof bundle.sales !== "object" || bundle.sales === null) {
       throw new EquityStorageError("invalid-import", "Bundle is missing awards, offerings or sales");
     }
@@ -508,7 +504,7 @@ export class EquityRepository {
     });
 
     const old = await this.getIndexLenient();
-    for (const a of awards) await this.putJson(Keys.award(a.id), normalizeAward(a));
+    for (const a of awards) await this.putJson(Keys.award(a.id), a);
     for (const o of offerings) await this.putJson(Keys.espp(o.id), o);
     for (const p of chunkPlans) {
       for (let n = 0; n < p.chunks.length; n++) await this.putJson(Keys.sales(p.year, n), { year: p.year, sales: p.chunks[n] });
@@ -556,9 +552,7 @@ export function normalizeSettings(raw: unknown): Settings {
   const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const known = Object.entries(o).filter(([k]) => Object.hasOwn(DEFAULT_SETTINGS, k));
   const out = { ...DEFAULT_SETTINGS, ...Object.fromEntries(known) } as Settings;
-  // Schema 1 had one election; it moves to income tax, to be split by the owner.
-  if (o["withholding"] === undefined && typeof o["withholdElectionPct"] === "number") out.withholding = legacySplit(o["withholdElectionPct"]);
-  else out.withholding = { ...DEFAULT_SETTINGS.withholding, ...renameSplit(out.withholding) };
+  out.withholding = { ...DEFAULT_SETTINGS.withholding, ...out.withholding };
   if (out.taxRules !== "us" && out.taxRules !== "none") out.taxRules = DEFAULT_SETTINGS.taxRules;
   out.withholdingLabels = stringRecord(out.withholdingLabels);
   out.manualCurrencies = stringRecord(out.manualCurrencies);
@@ -569,35 +563,4 @@ export function normalizeSettings(raw: unknown): Settings {
 function stringRecord<T extends Record<string, string>>(v: unknown): T {
   if (!v || typeof v !== "object" || Array.isArray(v)) return {} as T;
   return Object.fromEntries(Object.entries(v).filter(([, x]) => typeof x === "string")) as T;
-}
-
-const legacySplit = (pct: number): WithholdingSplit => ({ incomeTaxPct: pct, regionalTaxPct: 0, socialPct: 0 });
-
-/** Schema 2 bucket names, and the schema 3 names they became. */
-const SCHEMA2_BUCKETS: Record<string, keyof WithholdingSplit> = { federalPct: "incomeTaxPct", statePct: "regionalTaxPct", otherPct: "socialPct" };
-
-/** A schema 2 split (or partial override) with its buckets renamed; a schema 3 one comes back unchanged. */
-function renameSplit<T extends Partial<WithholdingSplit>>(split: T): T {
-  if (!split || typeof split !== "object" || !Object.keys(split).some((k) => Object.hasOwn(SCHEMA2_BUCKETS, k))) return split;
-  return Object.fromEntries(Object.entries(split).map(([k, v]) => [SCHEMA2_BUCKETS[k] ?? k, v])) as T;
-}
-
-/**
- * Migrates an award to schema 3. Schema 1: its single election override becomes a full override with the
- * whole election as income tax, so the total (and the withheld shares) stay the same. Schema 2: the award's
- * override and each recorded vest's split get the new bucket names.
- */
-export function normalizeAward(award: Award): Award {
-  const legacy = (award as Award & { withholdElectionPct?: unknown }).withholdElectionPct;
-  let out = award;
-  if (legacy !== undefined) {
-    const { withholdElectionPct: _drop, ...rest } = award as Award & { withholdElectionPct?: unknown };
-    out = typeof legacy === "number" && rest.withholding === undefined ? { ...rest, withholding: legacySplit(legacy) } : rest;
-  }
-  const withholding = out.withholding && renameSplit(out.withholding);
-  const vests = out.vests.map((v) => {
-    const w = v.withholding && renameSplit(v.withholding);
-    return w === v.withholding ? v : { ...v, withholding: w };
-  });
-  return withholding !== out.withholding || vests.some((v, i) => v !== out.vests[i]) ? { ...out, withholding, vests } : out;
 }

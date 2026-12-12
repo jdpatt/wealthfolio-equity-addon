@@ -6,9 +6,9 @@
  * amount; rules "none": the purchase discount).
  * Read-only: building it changes nothing, and forecast values never reach Wealthfolio records.
  */
-import type { ISODate } from "./dates.js";
+import { compareStrings, type ISODate } from "./dates.js";
 import { filterByLeaveDate } from "./leaveDate.js";
-import { esppIncomeSplit } from "./espp.js";
+import { esppIncomeSplit, esppLotOf } from "./espp.js";
 import {
   effectiveWithholding,
   roundMoney,
@@ -95,7 +95,7 @@ export interface TaxSnapshot {
   esppUnmatched: number;
 }
 
-const byDateThenId = (a: { date: string; id: string }, b: { date: string; id: string }) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const byDateThenId = (a: { date: string; id: string }, b: { date: string; id: string }) => compareStrings(a.date, b.date) || compareStrings(a.id, b.id);
 
 export function buildTaxSnapshot(args: {
   awards: readonly Award[];
@@ -190,7 +190,7 @@ function esppSalesIn(
     }
     const { o, p } = found;
     const split = esppIncomeSplit(
-      { offeringDate: o.offeringDate, offeringFmv: o.offeringFmv, discountPct: o.discountPct, purchaseDate: p.purchaseDate, purchaseFmv: p.purchaseFmv, price: p.price, shares: s.shares },
+      esppLotOf(o, p, s.shares),
       s.sellDate,
       s.sellPrice,
       rules,

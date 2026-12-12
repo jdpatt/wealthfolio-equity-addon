@@ -1,11 +1,10 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { AnimatedToggleGroup, Badge, Button, Card, CardContent, GainAmount, GainPercent, Icons, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, useAmountFormatting } from "@wealthfolio/ui";
-import { daysBetween } from "equity-core";
+import { addMonths, daysBetween } from "equity-core";
 import { displayCurrency, HIDDEN, valuesHidden, fmtCurrency, fmtCurrency0, fmtDate, fmtMonthName, fmtShares } from "../format";
 import { holdingRoute, priceFor } from "../prices";
 import {
-  addMonths,
   CHART_RANGES,
   type ChartRange,
   type EventTimeline,
@@ -26,21 +25,21 @@ import {
   vestIncomeByYear,
   type VestIncomeYear,
 } from "../viewModel";
-import { FutureVesting } from "./AwardsTab";
-import { CardHeading, Notice } from "./parts";
+import { FutureVesting } from "./FutureVesting";
+import { CardHeading, Legend, Notice, Swatch, TOOLTIP_BOX } from "./parts";
 import { ReviewBanner, ReviewPanel } from "./ReviewPanel";
-import type { TabProps } from "./types";
+import type { OverviewProps } from "./types";
 
 const OWNED_COLOR = "var(--chart-1)";
 const UNVESTED_COLOR = "var(--chart-2)";
 
-export function OverviewTab({ data, prices, pricing, today, runtime, sync }: TabProps) {
+export function OverviewTab({ data, prices, pricing, today, runtime, sync }: OverviewProps) {
   const snoozed = snoozedCount(data.awards, today);
-  const position = equityPosition(data.awards, data.offerings, pricing, data.sales);
-  const next = nextVest(data.awards, pricing);
   const empty = data.awards.length === 0 && data.offerings.length === 0;
   const unvested = useMemo(() => unvestedRows(data.awards, pricing), [data.awards, pricing]);
-  const upcoming = useMemo(() => upcomingEvents(data.awards, data.offerings, pricing), [data.awards, data.offerings, pricing]);
+  const position = useMemo(() => equityPosition(data.awards, data.offerings, pricing, data.sales, unvested), [data.awards, data.offerings, pricing, data.sales, unvested]);
+  const next = useMemo(() => nextVest(data.awards, pricing, unvested), [data.awards, pricing, unvested]);
+  const upcoming = useMemo(() => upcomingEvents(data.awards, data.offerings, pricing, undefined, unvested), [data.awards, data.offerings, pricing, unvested]);
   const timeline = useMemo(() => eventTimeline(data.awards, data.offerings, pricing), [data.awards, data.offerings, pricing]);
   const income = useMemo(() => vestIncomeByYear(data.awards, pricing), [data.awards, pricing]);
   const history = useMemo(() => ownedValueHistory(data.awards, data.offerings, data.sales, prices), [data.awards, data.offerings, data.sales, prices]);
@@ -166,7 +165,7 @@ function EquityToday({ position, routeOf, navigate, side }: { position: EquityPo
           <ul className="flex flex-wrap justify-center gap-x-6 gap-y-1 text-sm">
             {slices.map((s) => (
               <li key={s.name} className="flex items-center gap-2">
-                <span className="inline-block size-2.5 rounded-full" style={{ backgroundColor: s.color }} aria-hidden="true" />
+                <Swatch color={s.color} />
                 <span>{s.name}</span>
                 <span className="text-muted-foreground">{pct(s.value)}</span>
               </li>
@@ -329,14 +328,7 @@ function ValueHistoryCard({ points, unpriced, today }: { points: readonly ValueP
               <AnimatedToggleGroup<ChartRange> variant="default" size="sm" rounded="full" className="bg-muted/60 p-1" items={PAST_RANGE_ITEMS} value={range} onValueChange={setRange} aria-label="Chart range" />
             </div>
             {kinds.length ? (
-              <ul className="text-muted-foreground flex flex-wrap justify-end gap-x-4 gap-y-1 text-xs">
-                {kinds.map((k) => (
-                  <li key={k} className="flex items-center gap-1.5">
-                    <EventLetter kind={k} />
-                    {EVENT[k].label}
-                  </li>
-                ))}
-              </ul>
+              <Legend items={kinds.map((k) => ({ key: k, mark: <EventLetter kind={k} />, label: EVENT[k].label }))} />
             ) : null}
           </div>
         </div>
@@ -357,7 +349,7 @@ function ValueHistoryCard({ points, unpriced, today }: { points: readonly ValueP
                     const p = active ? (payload?.[0]?.payload as ValuePoint | undefined) : undefined;
                     if (!p) return null;
                     return (
-                      <div className="bg-popover text-popover-foreground grid gap-1 rounded-md border p-2 text-xs shadow-md">
+                      <div className={`${TOOLTIP_BOX} grid gap-1`}>
                         <div className="text-muted-foreground">{fmtDate(p.date)}</div>
                         <div className="text-base font-bold tabular-nums">{fmtCurrency(p.value)}</div>
                         <div className="tabular-nums">{fmtShares(p.shares)} shares</div>
@@ -423,14 +415,7 @@ function VestIncomePanel({ years, thisYear, leave }: { years: readonly VestIncom
     <section className="space-y-3" aria-label="Vest income by year">
       <div className="flex items-start justify-between gap-3">
         <div className="text-base font-semibold tabular-nums">{current ? `${fmtCurrency0(current.recorded + current.estimated)} in ${thisYear}` : null}</div>
-        <ul className="text-muted-foreground flex flex-wrap justify-end gap-x-4 gap-y-1 text-xs">
-          {legend.map((l) => (
-            <li key={l.key} className="flex items-center gap-1.5">
-              <span className="inline-block size-2.5 rounded-full" style={{ backgroundColor: l.color }} aria-hidden="true" />
-              {l.label}
-            </li>
-          ))}
-        </ul>
+        <Legend items={legend.map((l) => ({ key: l.key, mark: <Swatch color={l.color} />, label: l.label }))} />
       </div>
       <div
         className="h-56 w-full"
@@ -448,7 +433,7 @@ function VestIncomePanel({ years, thisYear, leave }: { years: readonly VestIncom
                 const y = active ? (payload?.[0]?.payload as VestIncomeYear | undefined) : undefined;
                 if (!y) return null;
                 return (
-                  <div className="bg-popover text-popover-foreground rounded-md border p-2 text-xs shadow-md">
+                  <div className={TOOLTIP_BOX}>
                     <div className="font-medium">{y.year}</div>
                     <div className="tabular-nums">Recorded {fmtCurrency(y.recorded)}</div>
                     <div className="tabular-nums">Estimated {fmtCurrency(y.estimated)}</div>
@@ -533,20 +518,12 @@ function TimelineCard({ timeline: t, today, wash }: { timeline: EventTimeline; t
         <CardHeading
           kicker="Timeline"
           aside={
-            <ul className="text-muted-foreground flex flex-wrap justify-end gap-x-4 gap-y-1 text-xs">
-              {kinds.map((k) => (
-                <li key={k} className="flex items-center gap-1.5">
-                  <span className="inline-block size-2.5 rounded-full" style={{ backgroundColor: MARK[k].color }} aria-hidden="true" />
-                  {MARK[k].label}
-                </li>
-              ))}
-              {wash ? (
-                <li className="flex items-center gap-1.5">
-                  <span className="inline-block h-2.5 w-4 rounded-sm" style={{ backgroundColor: WASH_FILL }} aria-hidden="true" />
-                  Wash window
-                </li>
-              ) : null}
-            </ul>
+            <Legend
+              items={[
+                ...kinds.map((k) => ({ key: k, mark: <Swatch color={MARK[k].color} />, label: MARK[k].label })),
+                ...(wash ? [{ key: "wash", mark: <Swatch color={WASH_FILL} wide />, label: "Wash window" }] : []),
+              ]}
+            />
           }
         />
         <div className="space-y-2">

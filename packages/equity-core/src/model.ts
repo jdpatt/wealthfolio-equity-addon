@@ -19,6 +19,9 @@ export const MONEY_DP = 2;
 export const PRICE_DP = 4;
 export const roundMoney = (n: number): number => roundTo(n, MONEY_DP);
 export const roundPrice = (n: number): number => roundTo(n, PRICE_DP);
+/** Share quantities from arithmetic (scaling, differences) keep 6 decimals, dropping float noise. */
+export const QTY_DP = 6;
+export const roundQty = (n: number): number => roundTo(n, QTY_DP);
 
 export type RoundingRule = "nearest" | "floor" | "ceil";
 
@@ -35,39 +38,6 @@ export function roundShares(x: number, rule: RoundingRule): number {
 }
 
 // ---------------------------------------------------------------- config
-
-export interface TaxRates {
-  federalSupplementalPct: number; // up to the threshold
-  federalHighPct: number; // above federalHighThreshold of supplemental wages in the year
-  federalHighThreshold: number;
-  socialSecurityPct: number;
-  socialSecurityWageBase: number;
-  medicarePct: number;
-  additionalMedicarePct: number;
-  additionalMedicareThreshold: number;
-  statePct: number;
-}
-
-/** Rough default rates for the estimate helpers (not stored in Settings; the tax addon owns rates). Wage bases change yearly. */
-export const DEFAULT_TAX_RATES: TaxRates = {
-  federalSupplementalPct: 22,
-  federalHighPct: 37,
-  federalHighThreshold: 1_000_000,
-  socialSecurityPct: 6.2,
-  socialSecurityWageBase: 176_100,
-  medicarePct: 1.45,
-  additionalMedicarePct: 0.9,
-  additionalMedicareThreshold: 200_000,
-  statePct: 0,
-};
-
-/** Flat rates for the rough ESPP sell-now vs wait comparison. */
-export interface EsppRates {
-  ordinaryPct: number;
-  shortTermCapGainPct: number;
-  longTermCapGainPct: number;
-}
-export const DEFAULT_ESPP_RATES: EsppRates = { ordinaryPct: 32, shortTermCapGainPct: 32, longTermCapGainPct: 15 };
 
 /**
  * RSU tax withheld at vest, as percents of the vest value, by bucket: income tax (US federal), regional
@@ -92,6 +62,13 @@ export const effectiveWithholding = (global: WithholdingSplit, override?: Partia
 
 /** Withholding buckets, as named in Settings.withholdingLabels. */
 export type WithholdingBucket = "incomeTax" | "regionalTax" | "social";
+
+/** The buckets in display order, each with its percent field in WithholdingSplit. */
+export const WITHHOLDING_BUCKETS: readonly { bucket: WithholdingBucket; key: keyof WithholdingSplit }[] = [
+  { bucket: "incomeTax", key: "incomeTaxPct" },
+  { bucket: "regionalTax", key: "regionalTaxPct" },
+  { bucket: "social", key: "socialPct" },
+];
 
 /**
  * Which country's equity tax rules the addon applies. "us": ESPP qualifying dispositions, long-term dates
@@ -217,6 +194,9 @@ export interface VestEvent {
   notTracked?: true;
 }
 
+/** An award's name for display: its award number, else its id. */
+export const awardLabel = (a: Pick<Award, "id" | "awardNumber">): string => a.awardNumber?.trim() || a.id;
+
 export interface Award {
   id: string;
   /** Optional human-facing award number shown as "Award ID"; the UI falls back to `id`. */
@@ -300,13 +280,6 @@ export interface TaxEvent {
   /** RSU vest only: tax withheld by bucket (vest value x each bucket's percent). */
   withheldSplit?: { incomeTax: number; regionalTax: number; social: number };
 }
-/** Output side of the deferred tax engine; shape only. */
-export interface TaxResult {
-  taxDelta: number;
-  breakdown: Record<string, number>;
-  assumptions: string[];
-}
-
 /** Wealthfolio tickers for an addon symbol: the configured ones, or the symbol itself. First is current. */
 export function wealthfolioTickers(tickers: Readonly<Record<string, readonly string[]>> | undefined, symbol: string): string[] {
   const t = tickers?.[symbol];

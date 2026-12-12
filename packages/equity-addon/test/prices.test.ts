@@ -4,15 +4,19 @@ import {
   holdingRoute,
   fetchRawPrices,
   findInstrumentIds,
-  loadPrices,
   mapHostQuotes,
   NO_QUOTE_NOTICE,
+  resolveAll,
   resolveSymbolPrice,
   type HoldingLite,
   type HostQuote,
   type PriceDeps,
 } from "../src/prices";
 import { fmvFor } from "../src/viewModel";
+
+/** Fetch, then resolve against the manual prices (the two steps the app runs). */
+const loadPrices = async (deps: PriceDeps, symbols: readonly string[], manualPrices: Record<string, number>) =>
+  resolveAll(await fetchRawPrices(deps, symbols), manualPrices);
 
 const hq = (day: string, close: number): HostQuote => ({ timestamp: `${day}T00:00:00Z`, close });
 const NEWEST_FIRST = [hq("2026-12-02", 364.51), hq("2026-12-01", 360), hq("2026-11-30", 350)];

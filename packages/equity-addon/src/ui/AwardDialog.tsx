@@ -1,10 +1,9 @@
 import { useState } from "react";
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@wealthfolio/ui";
+import { Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@wealthfolio/ui";
 import type { Award } from "equity-core";
 import { shown } from "../format";
 import {
   awardToForm,
-  describeError,
   emptyAwardForm,
   formToAward,
   generateSchedule,
@@ -19,7 +18,7 @@ import {
   type AwardForm,
   type PricingCtx,
 } from "../viewModel";
-import { ErrorList, Field, Notice, SelectField, submitOnEnter } from "./parts";
+import { ErrorList, Field, Notice, SelectField, submitOnEnter, FormFooter, useSave } from "./parts";
 
 /** Add (award = null) or edit an award, with the schedule helper. Remount per open so form state resets. */
 export function AwardDialog(p: { open: boolean; award: Award | null; pricing: PricingCtx; onClose: () => void; onSave: (a: Award) => Promise<void> }) {
@@ -34,8 +33,7 @@ export function AwardDialog(p: { open: boolean; award: Award | null; pricing: Pr
 
 function AwardFormBody({ award, pricing, onClose, onSave }: { award: Award | null; pricing: PricingCtx; onClose: () => void; onSave: (a: Award) => Promise<void> }) {
   const [form, setForm] = useState<AwardForm>(() => (award ? awardToForm(award) : emptyAwardForm()));
-  const [errors, setErrors] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
+  const { errors, setErrors, busy, run } = useSave();
   const [gen, setGen] = useState({ first: "", count: "16", pct: "6.25", months: "3" });
   const [genErr, setGenErr] = useState<string | null>(null);
   const patch = (x: Partial<AwardForm>) => setForm((f) => ({ ...f, ...x }));
@@ -71,16 +69,12 @@ function AwardFormBody({ award, pricing, onClose, onSave }: { award: Award | nul
   const submit = async () => {
     const r = formToAward(form, award, pricing);
     setErrors(r.errors);
-    if (!r.value) return;
-    setBusy(true);
-    try {
-      await onSave(r.value);
+    const value = r.value;
+    if (!value) return;
+    await run(async () => {
+      await onSave(value);
       onClose();
-    } catch (e) {
-      setErrors([describeError(e)]);
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   return (
@@ -183,14 +177,7 @@ function AwardFormBody({ award, pricing, onClose, onSave }: { award: Award | nul
       </section>
 
       <ErrorList errors={errors} />
-      <DialogFooter>
-        <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
-          Cancel
-        </Button>
-        <Button type="button" onClick={() => { void submit(); }} disabled={busy}>
-          Save award
-        </Button>
-      </DialogFooter>
+      <FormFooter busy={busy} onCancel={onClose} onSave={() => void submit()} saveLabel="Save award" />
     </div>
   );
 }

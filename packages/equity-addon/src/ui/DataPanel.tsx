@@ -109,15 +109,9 @@ export function DataPanel({ runtime, actions, taxSnapshot }: { runtime: Runtime;
               <Button type="button" onClick={doTaxSnapshot}>
                 Generate snapshot
               </Button>
-              <Button type="button" variant="outline" disabled={!taxText} onClick={() => void copyText(taxText).then((t) => setTaxMsg({ kind: "info", text: t }))}>
-                Copy
-              </Button>
+              <CopyButton text={taxText} onCopied={setTaxMsg} />
             </div>
-            {taxMsg ? <Notice kind={taxMsg.kind}>{taxMsg.text}</Notice> : null}
-            <div className="space-y-1.5">
-              <Label htmlFor="equity-tax-json">Tax snapshot JSON</Label>
-              <Textarea id="equity-tax-json" readOnly rows={6} className="font-mono text-xs" value={taxText} />
-            </div>
+            <JsonOutput id="equity-tax-json" label="Tax snapshot JSON" text={taxText} msg={taxMsg} />
           </>
         ) : (
           <Notice kind="info">Available once your records load.</Notice>
@@ -135,15 +129,9 @@ export function DataPanel({ runtime, actions, taxSnapshot }: { runtime: Runtime;
           <Button type="button" onClick={() => void doExport()}>
             Generate export
           </Button>
-          <Button type="button" variant="outline" disabled={!exportText} onClick={() => void copyText(exportText).then((t) => setExportMsg({ kind: "info", text: t }))}>
-            Copy
-          </Button>
+          <CopyButton text={exportText} onCopied={setExportMsg} />
         </div>
-        {exportMsg ? <Notice kind={exportMsg.kind}>{exportMsg.text}</Notice> : null}
-        <div className="space-y-1.5">
-          <Label htmlFor="equity-export-json">Export JSON</Label>
-          <Textarea id="equity-export-json" readOnly rows={6} className="font-mono text-xs" value={exportText} />
-        </div>
+        <JsonOutput id="equity-export-json" label="Export JSON" text={exportText} msg={exportMsg} />
       </section>
 
       <section className="space-y-3" aria-labelledby="data-import">
@@ -236,5 +224,26 @@ export function DataPanel({ runtime, actions, taxSnapshot }: { runtime: Runtime;
         {repairMsg ? <Notice kind={repairMsg.kind}>{repairMsg.text}</Notice> : null}
       </section>
     </div>
+  );
+}
+
+function CopyButton({ text, onCopied }: { text: string; onCopied: (m: Msg) => void }) {
+  return (
+    <Button type="button" variant="outline" disabled={!text} onClick={() => void copyText(text).then((t) => onCopied({ kind: "info", text: t }))}>
+      Copy
+    </Button>
+  );
+}
+
+/** Generated JSON, read-only, with the last generate or copy message above it. */
+function JsonOutput({ id, label, text, msg }: { id: string; label: string; text: string; msg: Msg }) {
+  return (
+    <>
+      {msg ? <Notice kind={msg.kind}>{msg.text}</Notice> : null}
+      <div className="space-y-1.5">
+        <Label htmlFor={id}>{label}</Label>
+        <Textarea id={id} readOnly rows={6} className="font-mono text-xs" value={text} />
+      </div>
+    </>
   );
 }

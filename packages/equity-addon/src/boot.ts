@@ -13,7 +13,6 @@ export interface BootResult {
   /** Toast text when awaiting > 0, else null. */
   toast: string | null;
   error: string | null;
-  awards: number;
 }
 
 type BootRepo = Pick<EquityRepository, "listAwards" | "saveAward">;
@@ -30,10 +29,10 @@ export async function runBoot(repo: BootRepo, today: ISODate, log: (msg: string)
       scanned.push(next);
     }
     const awaiting = needsInput(scanned, today).length;
-    return { ok: true, awaiting, label: sidebarLabel(awaiting), toast: awaiting > 0 ? toastMessage(awaiting) : null, error: null, awards: awards.length };
+    return { ok: true, awaiting, label: sidebarLabel(awaiting), toast: awaiting > 0 ? toastMessage(awaiting) : null, error: null };
   } catch (e) {
     const error = describeError(e);
     log(`equity boot failed: ${error}`);
-    return { ok: false, awaiting: 0, label: sidebarLabel(0), toast: null, error, awards: 0 };
+    return { ok: false, awaiting: 0, label: sidebarLabel(0), toast: null, error };
   }
 }

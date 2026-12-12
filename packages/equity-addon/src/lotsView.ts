@@ -30,6 +30,14 @@ import {
   type TaxRules,
   type WashSaleFlag,
   type VestEvent,
+  awardLabel,
+  compareStrings,
+  lotKey,
+  isAfterLeave,
+  roundQty,
+  saleLotKey,
+  salesByLot,
+  vestShares,
 } from "equity-core";
 
 export interface PendingItem {
@@ -151,31 +159,31 @@ export function lotsView(
     moved: ss[0]!.kind === "moved",
     lots: ss
       .map((s) => {
-        const l = byKey.get(`${s.sourceType}:${s.sourceId}`);
+        const l = byKey.get(saleLotKey(s));
         return `${s.sourceType.toUpperCase()} ${l?.acquired ?? s.sourceId} × ${s.shares}`;
       })
       .join(", "),
   }));
-  mapped.sort((a, b) => (a.sellDate < b.sellDate ? 1 : a.sellDate > b.sellDate ? -1 : 0));
+  mapped.sort((a, b) => compareStrings(b.sellDate, a.sellDate));
 
   const items: SkippedItem[] = [
     ...data.awards.flatMap((award) =>
       award.vests
         .filter((v) => (v.status === "skipped" || (v.status === "confirmed" && v.notTracked)) && v.vestDate <= today)
-        .map((vest) => ({ key: `rsu:${vest.id}`, date: vest.vestDate, type: "RSU" as const, symbol: award.symbol, source: award.awardNumber?.trim() || award.id, shares: vest.actualShares ?? vest.shares, award, vest })),
+        .map((vest) => ({ key: lotKey("rsu", vest.id), date: vest.vestDate, type: "RSU" as const, symbol: award.symbol, source: awardLabel(award), shares: vestShares(vest), award, vest })),
     ),
     ...data.offerings.flatMap((offering) =>
       offering.purchases
         .filter((p) => (p.status === "skipped" || (p.status === "confirmed" && p.notTracked)) && p.purchaseDate <= today)
-        .map((purchase) => ({ key: `espp:${purchase.id}`, date: purchase.purchaseDate, type: "ESPP" as const, symbol: offering.symbol, source: `offering ${offering.offeringDate}`, shares: purchase.shares, offering, purchase })),
+        .map((purchase) => ({ key: lotKey("espp", purchase.id), date: purchase.purchaseDate, type: "ESPP" as const, symbol: offering.symbol, source: `offering ${offering.offeringDate}`, shares: purchase.shares, offering, purchase })),
     ),
-  ].sort((a, b) => (a.date < b.date ? -1 : 1));
+  ].sort((a, b) => compareStrings(a.date, b.date));
   const isNotTracked = (it: SkippedItem) => (it.vest?.notTracked ?? it.purchase?.notTracked) === true;
   const skipped = items.filter((it) => !isNotTracked(it));
 
   const early = activities ? beforeHistory(lots, activities) : [];
   const preHistory = new Set(early.flatMap((b) => b.lots.map((l) => l.key)));
-  const settledKeys = new Set(data.sales.filter((s) => s.beforeTracking).map((s) => `${s.sourceType}:${s.sourceId}`));
+  const settledKeys = new Set(data.sales.filter((s) => s.beforeTracking).map(saleLotKey));
   // An opening position belongs to the lots before the account's history, never to a later delivery.
   const taken = new Set([...linked, ...early.flatMap((b) => b.opening.map((a) => a.id))]);
   const pending = pendingGroups(lots.filter((l) => !preHistory.has(l.key))).map((group) => ({ group, candidates: activities ? linkCandidates(group, activities, taken, group.type === "espp" ? windows.espp : windows.rsu) : null }));
@@ -214,22 +222,17 @@ export function lotsView(
 
   const duePurchases: DuePurchase[] = data.offerings.flatMap((offering) =>
     offering.purchases
-      .filter((p) => p.status === "forecast" && p.purchaseDate < today && !(opts.leaveDate && p.purchaseDate > opts.leaveDate))
+      .filter((p) => p.status === "forecast" && p.purchaseDate < today && !isAfterLeave(p.purchaseDate, opts.leaveDate))
       .map((purchase) => ({ offering, purchase })),
   );
 
   const rows = lotSummary(lots, data.sales, priceOf, today, opts.taxRules);
-  const salesByLot = new Map<string, SaleEvent[]>();
-  for (const s of data.sales) {
-    const k = `${s.sourceType}:${s.sourceId}`;
-    salesByLot.set(k, [...(salesByLot.get(k) ?? []), s].sort((a, b) => (a.sellDate < b.sellDate ? -1 : 1)));
-  }
 
   return {
     lots,
     rows,
     rowByKey: new Map(rows.map((r) => [r.lot.key, r])),
-    salesByLot,
+    salesByLot: salesByLot(data.sales),
     held: heldByLot(lots, data.sales),
     pending,
     autoLinks: activities ? exactMatches(pending) : [],
@@ -273,7 +276,7 @@ export function todoItems(
   accountProblem: string | null,
   mismatches: readonly { symbol: string; addon: number; wealthfolio: number }[] = [],
 ): TodoItem[] {
-  const byDate = <T extends { date: ISODate }>(xs: T[]) => xs.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  const byDate = <T extends { date: ISODate }>(xs: T[]) => xs.sort((a, b) => compareStrings(a.date, b.date));
   // A held difference is only worth raising once the symbol's links, mappings and history are settled:
   // until then those items already explain it.
   const unsettled = new Set([
@@ -331,9 +334,8 @@ export function heldMismatches(view: LotsView, holdings: ReadonlyMap<string, num
   const out: { symbol: string; addon: number; wealthfolio: number }[] = [];
   for (const [symbol, a] of addon) {
     const w = holdings.get(symbol) ?? 0;
-    const round = (n: number) => Math.round(n * 1e6) / 1e6;
-    if (Math.abs(a - w) < 1e-6 || ack[symbol] === `${round(a)}|${round(w)}`) continue;
-    out.push({ symbol, addon: round(a), wealthfolio: round(w) });
+    if (Math.abs(a - w) < 1e-6 || ack[symbol] === `${roundQty(a)}|${roundQty(w)}`) continue;
+    out.push({ symbol, addon: roundQty(a), wealthfolio: roundQty(w) });
   }
   return out;
 }
@@ -410,9 +412,9 @@ export function activityRows(
   splits: readonly StockSplit[] = [],
 ): ActivityRow[] {
   const byId = new Map((activities ?? []).map((a) => [a.id, a]));
-  const awardName = new Map(data.awards.map((a) => [a.id, `Award ${a.awardNumber?.trim() || a.id}`]));
+  const awardName = new Map(data.awards.map((a) => [a.id, `Award ${awardLabel(a)}`]));
   const offeringName = new Map(data.offerings.map((o) => [o.id, `Offering ${o.offeringDate}`]));
-  const lotName = (l: Lot) => `${l.type === "espp" ? "ESPP" : "RSU"} ${l.acquired}`;
+  const lotTitle = (l: Lot) => `${LOT_LABEL[l.type].short} ${l.acquired}`;
   const ref = (ids: readonly string[]): WealthfolioRef => {
     if (!activities) return { state: "unknown" };
     const found = ids.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
@@ -449,7 +451,7 @@ export function activityRows(
         date: s.sellDate,
         kind,
         symbol: l.symbol,
-        source: lotName(l),
+        source: lotTitle(l),
         shares: s.shares,
         price: kind === "sale" || kind === "cover" ? s.sellPrice : null,
         gain: kind === "sale" || kind === "cover" ? Math.round((s.sellPrice - l.cost) * s.shares * 100) / 100 : null,
@@ -476,7 +478,7 @@ export function activityRows(
   }
   // Newest first; on one day, what left before what arrived (reads top-down as reverse time).
   const order = (k: ActivityKind) => (k === "vest" || k === "purchase" ? 1 : 0);
-  return rows.sort((a, b) => (a.date !== b.date ? (a.date < b.date ? 1 : -1) : order(a.kind) - order(b.kind) || (a.key < b.key ? -1 : 1)));
+  return rows.sort((a, b) => compareStrings(b.date, a.date) || order(a.kind) - order(b.kind) || compareStrings(a.key, b.key));
 }
 
 /**
@@ -495,9 +497,19 @@ function splitChanges(lots: readonly Lot[], activities: readonly AccountActivity
   const newSplits = found
     .filter((a) => !kept.some((s) => (s.activityId ? s.activityId === a.id : s.symbol === a.symbol && s.date === a.date && s.ratio === a.ratio)))
     .map((a) => ({ symbol: a.symbol, date: a.date, ratio: a.ratio!, activityId: a.id }))
-    .sort((a, b) => (a.date < b.date ? -1 : 1));
+    .sort((a, b) => compareStrings(a.date, b.date));
   return { newSplits, removedSplits };
 }
 
 /** "2-for-1", or "1-for-4" for a reverse split. */
+/** How a lot's type reads in text: short "RSU", long "RSU vest", or the bare noun "vest". */
+export const LOT_LABEL = {
+  rsu: { short: "RSU", long: "RSU vest", noun: "vest" },
+  espp: { short: "ESPP", long: "ESPP purchase", noun: "purchase" },
+} as const;
+/** A lot as named in a sentence: "vest" or "ESPP purchase". */
+export const lotName = (lot: Pick<Lot, "type">): string => (lot.type === "espp" ? LOT_LABEL.espp.long : LOT_LABEL.rsu.noun);
+/** A Wealthfolio activity that takes shares out: a sale, or a transfer out. */
+export const outWord = (transferOut: boolean): string => (transferOut ? "transfer out" : "sale");
+
 export const splitLabel = (ratio: number): string => (ratio >= 1 ? `${+ratio.toFixed(6)}-for-1` : `1-for-${+(1 / ratio).toFixed(6)}`);

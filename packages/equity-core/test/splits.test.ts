@@ -7,6 +7,7 @@ import {
   lotsFromData,
   mapSales,
   normalizeActivity,
+  sameSplit,
   scaleLotNote,
   splitFactor,
   toActivityBasis,
@@ -87,5 +88,19 @@ describe("stock splits", () => {
     const plan = activityPlan(deliveryGroups(lots.filter((l) => l.key === "rsu:a1")));
     expect(toActivityBasis(plan[0]!, splits)).toMatchObject({ quantity: 70, unitPrice: 50 });
     expect(scaleLotNote("Sold lot:RSU:2025-03-15=40", 0.5)).toBe("Sold lot:RSU:2025-03-15=20");
+  });
+});
+
+describe("sameSplit", () => {
+  const base = { symbol: "ACME", date: "2026-06-01", ratio: 2 };
+  it("matches a Wealthfolio split by its activity, whatever the fields", () => {
+    expect(sameSplit({ ...base, activityId: "x" }, { ...base, ratio: 3, activityId: "x" })).toBe(true);
+    expect(sameSplit({ ...base, activityId: "x" }, { ...base, activityId: "y" })).toBe(false);
+  });
+  it("matches an addon split by symbol, date and ratio, never one from Wealthfolio", () => {
+    expect(sameSplit(base, { ...base, undone: true })).toBe(true);
+    expect(sameSplit(base, { ...base, ratio: 3 })).toBe(false);
+    expect(sameSplit(base, { ...base, activityId: "x" })).toBe(false);
+    expect(sameSplit({ ...base, activityId: "x" }, base)).toBe(false);
   });
 });

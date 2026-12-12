@@ -21,11 +21,12 @@ import {
   TableRow,
 } from "@wealthfolio/ui";
 import { fmtDate, fmtPrice, fmtShares } from "../format";
-import { loggable, splitLabel, type TodoItem } from "../lotsView";
-import { awardLabel } from "../viewModel";
+import { loggable, LOT_LABEL, splitLabel, type TodoItem } from "../lotsView";
+import { awardLabel } from "equity-core";
 import { ActionsMenu, type MenuAction } from "./menus";
 import { CardHeading } from "./parts";
-import { describeCandidate, type Sync } from "./sync";
+import { describeCandidate } from "./lotStatus";
+import type { Sync } from "./sync";
 
 const KIND: Record<TodoItem["kind"], string> = {
   setup: "Setup",
@@ -216,8 +217,8 @@ function describe(t: TodoItem, sync: Sync, canLog: boolean): Described {
       };
     case "delivery": {
       const { group: g, candidates } = t.pending;
-      const kind = g.type === "espp" ? "ESPP purchase" : "RSU vest";
-      const label = `The ${fmtDate(g.date)} ${g.type === "espp" ? "purchase" : "vest"}`;
+      const kind = LOT_LABEL[g.type].long;
+      const label = `The ${fmtDate(g.date)} ${LOT_LABEL[g.type].noun}`;
       const keys = g.lots.map((l) => l.key);
       const notTracked: MenuAction = { label: "Don't track in Wealthfolio", onClick: () => sync.setNotTracked(keys, true, label) };
       if (candidates && candidates.length > 0) {
@@ -277,7 +278,7 @@ function describe(t: TodoItem, sync: Sync, canLog: boolean): Described {
     case "partial": {
       const { group: g, linkedShares } = t.partial;
       return {
-        what: `${g.type === "espp" ? "ESPP purchase" : "RSU vest"} only partly linked`,
+        what: `${LOT_LABEL[g.type].long} only partly linked`,
         detail: `Linked deposits add up to ${fmtShares(linkedShares)} of ${fmtShares(g.shares)} shares. Link the other deposit, or edit the shares if they are wrong.`,
         shares: g.shares,
         primary: { label: "Link another deposit", onClick: () => sync.chooseLink(g) },

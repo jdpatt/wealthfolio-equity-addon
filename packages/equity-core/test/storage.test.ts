@@ -126,7 +126,7 @@ describe("size cap", () => {
 describe("sales spill", () => {
   it("stores small sets in one chunk and reads them back", async () => {
     const { kv, repo } = repoOf();
-    for (const s of SALES) await repo.upsertSale(s);
+    await repo.upsertSales(SALES);
     expect((await repo.getSales(2026)).map((s) => s.id)).toEqual(["s4", "s5", "s3", "s1", "s2"]); // (sellDate, id) order
     expect([...kv.map.keys()].filter((k) => k.startsWith("eq:sales"))).toEqual(["eq:sales:2026"]);
     expect((await repo.getIndex()).saleChunks).toEqual({ "2026": 1 });
@@ -161,9 +161,9 @@ describe("sales spill", () => {
   });
   it("upsert replaces by id and keeps date order", async () => {
     const { repo } = repoOf();
-    await repo.upsertSale(sale(2, "2026-05-01"));
-    await repo.upsertSale(sale(1, "2026-02-01"));
-    await repo.upsertSale({ ...sale(2, "2026-05-01"), sellPrice: 99 });
+    await repo.upsertSales([sale(2, "2026-05-01")]);
+    await repo.upsertSales([sale(1, "2026-02-01")]);
+    await repo.upsertSales([{ ...sale(2, "2026-05-01"), sellPrice: 99 }]);
     const got = await repo.getSales(2026);
     expect(got.map((s) => s.id)).toEqual(["sale-0001", "sale-0002"]);
     expect(got[1]!.sellPrice).toBe(99);
@@ -261,7 +261,7 @@ describe("export / import", () => {
     await s.repo.saveSettings(SETTINGS);
     for (const a of AWARDS) await s.repo.saveAward(a);
     for (const o of OFFERINGS) await s.repo.saveOffering(o);
-    for (const x of SALES) await s.repo.upsertSale(x);
+    await s.repo.upsertSales(SALES);
     return s;
   }
   it("round-trips everything through JSON into a fresh store", async () => {

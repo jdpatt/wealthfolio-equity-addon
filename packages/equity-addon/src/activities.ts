@@ -4,6 +4,7 @@
  * `writeLotNote` after a confirmation), only into a TRANSACTIONS account, and only for real shares.
  */
 import { withLotNote, type AccountActivity, type ActivityPlanRow } from "equity-core";
+import { localToday } from "./viewModel";
 
 export interface HostAccount {
   id: string;
@@ -70,8 +71,7 @@ export const writableAccounts = (accounts: readonly HostAccount[]): HostAccount[
  */
 export function isoDay(d: Date | string): string {
   if (typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d)) return d;
-  const t = new Date(d);
-  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+  return localToday(new Date(d));
 }
 
 const num = (v: string | number | null | undefined): number => (v == null || v === "" ? 0 : Number(v));

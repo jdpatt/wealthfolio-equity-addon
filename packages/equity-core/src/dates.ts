@@ -22,25 +22,31 @@ function fmt(ms: number): ISODate {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-/** ISO dates compare correctly as strings; this is the single comparator used everywhere. */
-export function compareDates(a: ISODate, b: ISODate): number {
+/** Ascending order of strings: ISO dates compare correctly as strings, and so do ids and keys. */
+export function compareStrings(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
+
+export const compareDates: (a: ISODate, b: ISODate) => number = compareStrings;
 
 export function addDays(date: ISODate, n: number): ISODate {
   return fmt(parse(date) + n * 86_400_000);
 }
 
-/** Adds whole years; Feb 29 clamps to Feb 28 in non-leap target years. */
-export function addYears(date: ISODate, n: number): ISODate {
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** Adds whole months, clamping to the end of a shorter month (Jan 31 + 1 = Feb 28/29). */
+export function addMonths(date: ISODate, n: number): ISODate {
   parse(date);
-  const y = Number(date.slice(0, 4)) + n;
-  const mo = Number(date.slice(5, 7));
-  const d = Number(date.slice(8, 10));
-  const dt = new Date(Date.UTC(y, mo - 1, d));
-  if (dt.getUTCMonth() !== mo - 1) return fmt(Date.UTC(y, mo, 0)); // clamp to month end
-  return fmt(dt.getTime());
+  const total = Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7)) - 1 + n;
+  const y = Math.floor(total / 12);
+  const m = ((total % 12) + 12) % 12;
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return `${String(y).padStart(4, "0")}-${pad(m + 1)}-${pad(Math.min(Number(date.slice(8, 10)), last))}`;
 }
+
+/** Adds whole years; Feb 29 clamps to Feb 28 in non-leap target years. */
+export const addYears = (date: ISODate, n: number): ISODate => addMonths(date, 12 * n);
 
 /**
  * True when `end` is strictly more than `years` whole years after `start` (IRS "more than" tests).

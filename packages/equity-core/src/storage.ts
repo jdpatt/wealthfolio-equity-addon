@@ -13,7 +13,7 @@
  * way round (index first, then record) for the same reason.
  * Single-writer assumption: index updates are read-modify-write with no locking.
  */
-import { yearOf, type ISODate } from "./dates.js";
+import { compareStrings, yearOf, type ISODate } from "./dates.js";
 import type { Award, EsppOffering, SaleEvent, Settings } from "./model.js";
 import { DEFAULT_SETTINGS } from "./model.js";
 
@@ -334,15 +334,6 @@ export class EquityRepository {
     for (let n = chunks.length; n < oldCount; n++) await this.kv.delete(Keys.sales(year, n)); // stale tail, after index
   }
 
-  /** Insert or replace by id inside the year of `sale.sellDate`; keeps (sellDate, id) order. */
-  async upsertSale(sale: SaleEvent): Promise<void> {
-    const year = yearOf(sale.sellDate);
-    const all = (await this.getSales(year)).filter((s) => s.id !== sale.id);
-    all.push(sale);
-    all.sort((a, b) => (a.sellDate < b.sellDate ? -1 : a.sellDate > b.sellDate ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    await this.saveSales(year, all);
-  }
-
   /** Every stored sale, oldest year first. */
   async listSales(): Promise<SaleEvent[]> {
     const years = Object.keys((await this.getIndex()).saleChunks).map(Number).sort((a, b) => a - b);
@@ -367,7 +358,7 @@ export class EquityRepository {
       const kept = before.filter((s) => !ids.has(s.id));
       if (batch.length === 0 && kept.length === before.length) continue;
       const all = [...kept, ...batch];
-      all.sort((a, b) => (a.sellDate < b.sellDate ? -1 : a.sellDate > b.sellDate ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      all.sort((a, b) => compareStrings(a.sellDate, b.sellDate) || compareStrings(a.id, b.id));
       await this.saveSales(year, all);
     }
   }
@@ -394,9 +385,6 @@ export class EquityRepository {
   }
   savePriceCache(c: PriceCache): Promise<void> {
     return this.putJson(Keys.priceCache, c);
-  }
-  clearPriceCache(): Promise<void> {
-    return this.kv.delete(Keys.priceCache);
   }
 
   // ---------------------------------------------------------- repair

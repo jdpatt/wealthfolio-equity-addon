@@ -27,7 +27,6 @@ import {
   vestShares,
   vestSharesWithheld,
   type Award,
-  type EsppLot,
   type EsppOffering,
   type EsppPurchase,
   type FmvResult,
@@ -35,6 +34,8 @@ import {
   type SaleEvent,
   type Settings,
   type TaxRules,
+  type RoundingRule,
+  type WithholdingBucket,
   type WithholdingSplit,
   effectiveWithholding,
   withholdingLabel,
@@ -44,7 +45,14 @@ import {
   washWindows,
   WASH_SALE_DAYS,
   type WashWindow,
+  compareStrings,
+  confirmVest,
+  addMonths,
+  awardLabel,
+  isAfterLeave,
+  WITHHOLDING_BUCKETS,
 } from "equity-core";
+import { validCurrency } from "./format";
 import { manualFor, normSymbol, priceFor, type PriceMap } from "./prices";
 
 export const ADDON_ID = "equity-comp";
@@ -57,19 +65,6 @@ const pad = (n: number) => String(n).padStart(2, "0");
 /** Today in the user's local time zone as YYYY-MM-DD. */
 export function localToday(d: Date = new Date()): ISODate {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
-/** Adds whole months to an ISO date, clamping to the end of a shorter month (Jan 31 + 1 = Feb 28/29). */
-export function addMonths(date: ISODate, n: number): ISODate {
-  if (!isIsoDate(date)) throw new RangeError(`Invalid ISO date: ${String(date)}`);
-  const y = Number(date.slice(0, 4));
-  const m = Number(date.slice(5, 7)) - 1;
-  const d = Number(date.slice(8, 10));
-  const total = y * 12 + m + n;
-  const ny = Math.floor(total / 12);
-  const nm = ((total % 12) + 12) % 12;
-  const last = new Date(Date.UTC(ny, nm + 1, 0)).getUTCDate();
-  return `${String(ny).padStart(4, "0")}-${pad(nm + 1)}-${pad(Math.min(d, last))}`;
 }
 
 // ------------------------------------------------------------------ numbers
@@ -191,6 +186,10 @@ export function currencyFor(symbol: string, ctx: Pick<PricingCtx, "prices" | "se
   return manual?.trim() ? manual.trim().toUpperCase() : null;
 }
 
+/** The symbols of the awards and offerings, sorted. */
+export const trackedSymbols = (data: { awards: readonly Award[]; offerings: readonly EsppOffering[] }): string[] =>
+  [...new Set([...data.awards.map((a) => a.symbol), ...data.offerings.map((o) => o.symbol)])].sort();
+
 /**
  * The currencies of the tracked symbols, most used first (ties by code). Amounts are shown in the first; more
  * than one means totals add amounts in different currencies, which the Overview points out.
@@ -204,7 +203,7 @@ export function trackedCurrencies(
     const c = currencyFor(sym, ctx);
     if (c) count.set(c, (count.get(c) ?? 0) + 1);
   }
-  return [...count.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([c]) => c);
+  return [...count.entries()].sort((a, b) => b[1] - a[1] || compareStrings(a[0], b[0])).map(([c]) => c);
 }
 
 /** The award's withholding split in effect: its overrides, else the global buckets. */
@@ -213,24 +212,25 @@ export const withholdingFor = (award: Award, s: Settings): WithholdingSplit => e
 export const electionFor = (award: Award, s: Settings): number => withholdingTotalPct(withholdingFor(award, s));
 
 export type WithholdingKey = keyof WithholdingSplit;
-const BUCKET_KEYS: readonly { key: WithholdingKey; bucket: "incomeTax" | "regionalTax" | "social" }[] = [
-  { key: "incomeTaxPct", bucket: "incomeTax" },
-  { key: "regionalTaxPct", bucket: "regionalTax" },
-  { key: "socialPct", bucket: "social" },
-];
 const BUCKET_HINTS: Record<TaxRules, Record<WithholdingKey, string>> = {
   us: { incomeTaxPct: "Federal income tax", regionalTaxPct: "State income tax", socialPct: "Social Security, Medicare and the like" },
   none: { incomeTaxPct: "Income tax", regionalTaxPct: "Regional or local income tax", socialPct: "Social security contributions and the like" },
 };
 /** The withholding buckets in order, named as Settings says (or the defaults for its tax rules). */
 export const withholdingBuckets = (s: Pick<Settings, "taxRules" | "withholdingLabels">): { key: WithholdingKey; name: string; hint: string }[] =>
-  BUCKET_KEYS.map(({ key, bucket }) => ({ key, name: withholdingLabel(s, bucket), hint: BUCKET_HINTS[s.taxRules][key] }));
+  WITHHOLDING_BUCKETS.map(({ key, bucket }) => ({ key, name: withholdingLabel(s, bucket), hint: BUCKET_HINTS[s.taxRules][key] }));
 export type WithholdingText = Record<WithholdingKey, string>;
 export const withholdingText = (w: Partial<WithholdingSplit> | undefined): WithholdingText => ({
   incomeTaxPct: numText(w?.incomeTaxPct),
   regionalTaxPct: numText(w?.regionalTaxPct),
   socialPct: numText(w?.socialPct),
 });
+
+/** The total of the bucket fields as typed, or a dash while one isn't a number. */
+export function electionText(t: WithholdingText): string {
+  const r = parseWithholding(t, WITHHOLDING_BUCKETS.map(({ key }) => ({ key, name: key })), false);
+  return r.value ? `${withholdingTotalPct(r.value)}%` : "-";
+}
 
 /**
  * Parses the bucket fields. `blankAllowed`: a blank bucket is left out (an award override); otherwise every
@@ -254,55 +254,17 @@ export function parseWithholding(t: WithholdingText, buckets: readonly { key: Wi
 }
 
 // ------------------------------------------------------------------ vest rows
+/** What the record-vest form starts from: the FMV and the shares withheld, recorded or estimated. */
 export interface VestRow {
-  award: Award;
-  vest: VestEvent;
   fmv: number | null;
   fmvSource: FmvResult["source"] | "actual";
-  shares: number;
-  value: number | null;
   withheld: number;
-  withheldValue: number | null;
-  netShares: number;
-  netCash: number | null;
-  afterLeave: boolean;
 }
 
 export function vestRow(award: Award, vest: VestEvent, ctx: PricingCtx): VestRow {
-  const afterLeave = ctx.settings.leaveDate != null && vest.vestDate > ctx.settings.leaveDate;
-  if (vest.status === "confirmed") {
-    const fmv = vestFmv(vest);
-    const shares = vestShares(vest);
-    const withheld = vestSharesWithheld(vest);
-    return {
-      award,
-      vest,
-      fmv,
-      fmvSource: "actual",
-      shares,
-      value: roundMoney(shares * fmv),
-      withheld,
-      withheldValue: roundMoney(withheld * fmv),
-      netShares: shares - withheld,
-      netCash: roundMoney((shares - withheld) * fmv),
-      afterLeave,
-    };
-  }
+  if (vest.status === "confirmed") return { fmv: vestFmv(vest), fmvSource: "actual", withheld: vestSharesWithheld(vest) };
   const f = fmvFor(award.symbol, vest.vestDate, ctx);
-  const fc = forecastVest(vest.shares, f.fmv ?? 0, electionFor(award, ctx.settings), ctx.settings.roundingRule);
-  return {
-    award,
-    vest,
-    fmv: f.fmv,
-    fmvSource: f.source,
-    shares: vest.shares,
-    value: f.fmv == null ? null : fc.value,
-    withheld: fc.sharesWithheld,
-    withheldValue: f.fmv == null ? null : fc.withheldValue,
-    netShares: fc.netShares,
-    netCash: f.fmv == null ? null : fc.netCash,
-    afterLeave,
-  };
+  return { fmv: f.fmv, fmvSource: f.source, withheld: forecastVest(vest.shares, f.fmv ?? 0, electionFor(award, ctx.settings), ctx.settings.roundingRule).sharesWithheld };
 }
 
 // ------------------------------------------------------------------ prompt (snooze)
@@ -317,7 +279,7 @@ export interface AwaitingItem {
 export function needsInput(awards: readonly Award[], today: ISODate): AwaitingItem[] {
   const out: AwaitingItem[] = [];
   for (const award of awards) for (const vest of award.vests) if (vest.status === "awaiting-confirmation" && !isSnoozed(vest, today)) out.push({ award, vest });
-  return out.sort((a, b) => (a.vest.vestDate < b.vest.vestDate ? -1 : a.vest.vestDate > b.vest.vestDate ? 1 : 0));
+  return out.sort((a, b) => compareStrings(a.vest.vestDate, b.vest.vestDate));
 }
 
 export function snoozedCount(awards: readonly Award[], today: ISODate): number {
@@ -332,9 +294,6 @@ export const sidebarLabel = (n: number): string => (n > 0 ? `Equity (${n})` : "E
 export const toastMessage = (n: number): string => (n === 1 ? "1 equity vest needs your input" : `${n} equity vests need your input`);
 
 // ------------------------------------------------------------------ equity position (Overview)
-/** Human-facing award id: the optional award number, else the internal id. */
-export const awardLabel = (a: Pick<Award, "id" | "awardNumber">): string => a.awardNumber?.trim() || a.id;
-
 /**
  * Gross shares by vest date, as a broker counts them: vested = every vest whose date has come (confirmed,
  * skipped or awaiting input, using the actual share count when recorded); unvested = forecast vests.
@@ -345,7 +304,7 @@ export function awardShareSplit(a: Pick<Award, "vests">): { vested: number; unve
   let unvested = 0;
   for (const v of a.vests) {
     if (v.status === "forecast") unvested += v.shares;
-    else vested += v.actualShares ?? v.shares;
+    else vested += vestShares(v);
   }
   return { vested: roundTo(vested, 4), unvested: roundTo(unvested, 4) };
 }
@@ -392,7 +351,7 @@ export function unvestedRows(awards: readonly Award[], ctx: PricingCtx): Unveste
       });
     }
   }
-  all.sort((a, b) => (a.vestDate < b.vestDate ? -1 : a.vestDate > b.vestDate ? 1 : a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  all.sort((a, b) => compareStrings(a.vestDate, b.vestDate) || compareStrings(a.key, b.key));
   const { included, excluded, excludedCount } = filterByLeaveDate(all, (r) => r.vestDate, ctx.settings.leaveDate);
   return { rows: included, excludedCount, excludedRows: excluded };
 }
@@ -411,15 +370,15 @@ export interface VestIncomeYear {
   unpriced: number;
 }
 
+/** Vest income by year starts this many years before the current one; later years are not capped. */
+export const VEST_INCOME_PAST_YEARS = 2;
+
 /**
  * RSU vest income per calendar year, as the tax snapshot counts it: recorded vests at their actual value, the
  * rest at an estimate. Skipped vests are left out. Vests not recorded yet that are after the leave date are
  * kept apart in `afterLeave` (the tax snapshot leaves them out). Oldest year first; years with no vests between
  * the first and last are kept, at zero.
  */
-/** Vest income by year starts this many years before the current one; later years are not capped. */
-export const VEST_INCOME_PAST_YEARS = 2;
-
 export function vestIncomeByYear(awards: readonly Award[], ctx: PricingCtx): VestIncomeYear[] {
   const byYear = new Map<number, VestIncomeYear>();
   const leave = ctx.settings.leaveDate;
@@ -428,7 +387,7 @@ export function vestIncomeByYear(awards: readonly Award[], ctx: PricingCtx): Ves
     for (const v of award.vests) {
       if (v.status === "skipped" || yearOf(v.vestDate) < firstYear) continue;
       const recorded = v.status === "confirmed";
-      const afterLeave = !recorded && !!leave && v.vestDate > leave;
+      const afterLeave = !recorded && isAfterLeave(v.vestDate, leave);
       const year = yearOf(v.vestDate);
       const y = byYear.get(year) ?? { year, recorded: 0, estimated: 0, afterLeave: 0, vests: 0, unpriced: 0 };
       y.vests++;
@@ -516,7 +475,13 @@ const sumLine = (parts: PositionLine[]): PositionLine => ({
  * purchase shares, minus shares of linked sales.
  * Unvested = forecast vests on or before the leave date (gross shares). Both are valued at the current price.
  */
-export function equityPosition(awards: readonly Award[], offerings: readonly EsppOffering[], ctx: PricingCtx, sales: readonly SaleEvent[] = []): EquityPosition {
+export function equityPosition(
+  awards: readonly Award[],
+  offerings: readonly EsppOffering[],
+  ctx: PricingCtx,
+  sales: readonly SaleEvent[] = [],
+  uv: UnvestedView = unvestedRows(awards, ctx),
+): EquityPosition {
   type Slot = { espp: number; rsu: number; unvested: number };
   const bySymbol = new Map<string, Slot>();
   const slot = (sym: string): Slot => {
@@ -532,7 +497,6 @@ export function equityPosition(awards: readonly Award[], offerings: readonly Esp
   const lots = lotsFromData(awards, offerings);
   const held = heldByLot(lots, sales);
   for (const l of lots) slot(l.symbol)[l.type] += held.get(l.key) ?? 0;
-  const uv = unvestedRows(awards, ctx);
   for (const r of uv.rows) slot(r.symbol).unvested += r.shares;
 
   const line = (pick: (x: Slot) => number): PositionLine => {
@@ -570,29 +534,17 @@ export interface NextVest {
 }
 
 /** The earliest upcoming forecast vest date (leave date applied), summed across the awards vesting that day. */
-export function nextVest(awards: readonly Award[], ctx: PricingCtx): NextVest | null {
-  const { rows } = unvestedRows(awards, ctx);
-  const first = rows.find((r) => r.vestDate >= ctx.today);
+export function nextVest(awards: readonly Award[], ctx: PricingCtx, uv: UnvestedView = unvestedRows(awards, ctx)): NextVest | null {
+  const first = uv.rows.find((r) => r.vestDate >= ctx.today);
   if (!first) return null;
   const byAward = new Map<string, NextVest["lines"][number]>();
-  for (const r of rows.filter((x) => x.vestDate === first.vestDate)) {
+  for (const r of uv.rows.filter((x) => x.vestDate === first.vestDate)) {
     const cur = byAward.get(r.award.id);
-    if (cur) {
-      cur.shares = roundTo(cur.shares + r.shares, 4);
-      cur.value = cur.value == null || r.value == null ? null : roundMoney(cur.value + r.value);
-    } else byAward.set(r.award.id, { awardId: r.awardId, symbol: r.symbol, shares: r.shares, value: r.value });
+    byAward.set(r.award.id, { awardId: r.awardId, symbol: r.symbol, ...(cur ? sumLine([cur, r]) : { shares: r.shares, value: r.value }) });
   }
   const lines = [...byAward.values()];
-  return {
-    date: first.vestDate,
-    totalShares: roundTo(
-      lines.reduce((a, l) => a + l.shares, 0),
-      4,
-    ),
-    totalValue: lines.some((l) => l.value == null) ? null : roundMoney(lines.reduce((a, l) => a + (l.value ?? 0), 0)),
-    daysAway: daysBetween(ctx.today, first.vestDate),
-    lines,
-  };
+  const total = sumLine(lines);
+  return { date: first.vestDate, totalShares: total.shares, totalValue: total.value, daysAway: daysBetween(ctx.today, first.vestDate), lines };
 }
 
 export type UpcomingKind = "vest" | "purchase" | "qualifies";
@@ -615,21 +567,27 @@ export interface UpcomingEvent {
  * purchases, and qualifying dates of ESPP purchases already made. Vests on the next-vest date are left out
  * because that card shows them.
  */
-export function upcomingEvents(awards: readonly Award[], offerings: readonly EsppOffering[], ctx: PricingCtx, limit = 6): UpcomingEvent[] {
-  const next = nextVest(awards, ctx);
+export function upcomingEvents(
+  awards: readonly Award[],
+  offerings: readonly EsppOffering[],
+  ctx: PricingCtx,
+  limit = 6,
+  uv: UnvestedView = unvestedRows(awards, ctx),
+): UpcomingEvent[] {
+  const next = nextVest(awards, ctx, uv);
   const events: UpcomingEvent[] = [];
-  for (const r of unvestedRows(awards, ctx).rows) {
+  for (const r of uv.rows) {
     if (r.vestDate < ctx.today || r.vestDate === next?.date) continue;
     events.push({ key: `v:${r.key}`, kind: "vest", date: r.vestDate, daysAway: 0, symbol: r.symbol, ref: r.awardId, shares: r.shares, value: r.value });
   }
-  for (const r of esppRows(offerings, ctx).rows) {
+  for (const r of esppRows(offerings, ctx)) {
     if (r.afterLeave) continue;
     const base = { symbol: r.offering.symbol, ref: r.offering.offeringDate, shares: r.purchase.shares, value: r.currentValue, daysAway: 0 };
     if (r.purchase.status === "forecast") {
       if (r.purchase.purchaseDate >= ctx.today) events.push({ ...base, key: `p:${r.key}`, kind: "purchase", date: r.purchase.purchaseDate });
     } else if (r.qualifyingDate && r.qualifyingDate >= ctx.today) events.push({ ...base, key: `q:${r.key}`, kind: "qualifies", date: r.qualifyingDate });
   }
-  events.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.key < b.key ? -1 : 1));
+  events.sort((a, b) => compareStrings(a.date, b.date) || compareStrings(a.key, b.key));
   return events.slice(0, limit).map((e) => ({ ...e, daysAway: daysBetween(ctx.today, e.date) }));
 }
 
@@ -669,7 +627,6 @@ export function eventTimeline(awards: readonly Award[], offerings: readonly Espp
   const end = addMonths(ctx.today, months);
   const leave = ctx.settings.leaveDate;
   const us = ctx.settings.taxRules === "us";
-  const afterLeave = (d: ISODate) => !!leave && d > leave;
   const marks = new Map<string, TimelineMark>();
   const add = (kind: UpcomingKind, date: ISODate, symbol: string, shares: number) => {
     if (date < start || date > end) return;
@@ -678,21 +635,21 @@ export function eventTimeline(awards: readonly Award[], offerings: readonly Espp
     if (cur) cur.shares = roundTo(cur.shares + shares, 4);
     else marks.set(key, { key, kind, date, symbol, shares });
   };
-  for (const a of awards) for (const v of a.vests) if (v.status !== "skipped" && !afterLeave(v.vestDate)) add("vest", v.vestDate, a.symbol, v.actualShares ?? v.shares);
+  for (const a of awards) for (const v of a.vests) if (v.status !== "skipped" && !isAfterLeave(v.vestDate, leave)) add("vest", v.vestDate, a.symbol, vestShares(v));
   for (const o of offerings)
     for (const p of o.purchases) {
-      if (p.status === "skipped" || afterLeave(p.purchaseDate)) continue;
+      if (p.status === "skipped" || isAfterLeave(p.purchaseDate, leave)) continue;
       add("purchase", p.purchaseDate, o.symbol, p.shares);
       if (us && p.status !== "forecast") add("qualifies", p.qualifyingDate, o.symbol, p.shares);
     }
   const windows = washWindows({ awards, offerings }, leave, ctx.settings.taxRules);
-  const symbols = [...new Set([...awards.map((a) => a.symbol), ...offerings.map((o) => o.symbol)])].sort();
+  const symbols = trackedSymbols({ awards, offerings });
   const lanes = symbols
     .map((symbol): TimelineLane => {
       const mine = windows.filter((w) => w.symbol === symbol);
       return {
         symbol,
-        marks: [...marks.values()].filter((m) => m.symbol === symbol).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.key < b.key ? -1 : 1)),
+        marks: [...marks.values()].filter((m) => m.symbol === symbol).sort((a, b) => compareStrings(a.date, b.date) || compareStrings(a.key, b.key)),
         wash: mine.filter((w) => w.to >= start && w.from <= end).map((w) => ({ symbol, from: w.from < start ? start : w.from, to: w.to > end ? end : w.to })),
         washNow: mine.find((w) => w.from <= ctx.today && w.to >= ctx.today) ?? null,
         washNext: mine.find((w) => w.from > ctx.today) ?? null,
@@ -790,7 +747,7 @@ export function ownedValueHistory(
   for (const [sym, ds] of deltas) {
     const quotes = priceFor(prices, sym)?.quotes ?? [];
     if (!quotes.length) unpriced.push(sym);
-    else series.push({ deltas: ds.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)), quotes, d: 0, q: 0, held: 0, close: null });
+    else series.push({ deltas: ds.sort((a, b) => compareStrings(a.date, b.date)), quotes, d: 0, q: 0, held: 0, close: null });
   }
   if (!series.length) return { points: [], unpriced: unpriced.sort() };
   const start = series.reduce((m, s) => (s.deltas[0]!.date < m ? s.deltas[0]!.date : m), series[0]!.deltas[0]!.date);
@@ -847,14 +804,14 @@ export interface EsppRow {
 }
 
 /** Non-skipped purchases, newest purchase first. Expected ones after the leave date are kept and flagged. */
-export function esppRows(offerings: readonly EsppOffering[], ctx: PricingCtx): { rows: EsppRow[] } {
+export function esppRows(offerings: readonly EsppOffering[], ctx: PricingCtx): EsppRow[] {
   const rows: EsppRow[] = [];
   const leave = ctx.settings.leaveDate;
   for (const o of offerings) {
     const price = currentPriceFor(o.symbol, ctx);
     for (const p of o.purchases) {
       if (p.status === "skipped") continue;
-      const afterLeave = p.status === "forecast" && leave != null && p.purchaseDate > leave;
+      const afterLeave = p.status === "forecast" && isAfterLeave(p.purchaseDate, leave);
       const qd = ctx.settings.taxRules === "us" ? esppQualifyingDate(o.offeringDate, p.purchaseDate) : null;
       const currentValue = price == null ? null : roundMoney(p.shares * price);
       rows.push({
@@ -870,8 +827,7 @@ export function esppRows(offerings: readonly EsppOffering[], ctx: PricingCtx): {
       });
     }
   }
-  rows.sort((a, b) => (a.purchase.purchaseDate < b.purchase.purchaseDate ? 1 : a.purchase.purchaseDate > b.purchase.purchaseDate ? -1 : 0));
-  return { rows };
+  return rows.sort((a, b) => compareStrings(b.purchase.purchaseDate, a.purchase.purchaseDate));
 }
 
 // ------------------------------------------------------------------ award form
@@ -955,7 +911,7 @@ export function formToAward(form: AwardForm, existing: Award | null, ctx: Pricin
     grantDate: form.grantDate,
     totalShares: total!,
     notes: form.notes.trim(),
-    vests: scanVests(vests, ctx.today).sort((a, b) => (a.vestDate < b.vestDate ? -1 : a.vestDate > b.vestDate ? 1 : 0)),
+    vests: scanVests(vests, ctx.today).sort((a, b) => compareStrings(a.vestDate, b.vestDate)),
   };
   if (override) award.withholding = override;
   const number = form.awardNumber.trim();
@@ -1100,7 +1056,7 @@ export function formToOffering(form: EsppForm, existing: EsppOffering | null, id
     });
   });
   if (errors.length) return { errors };
-  purchases.sort((a, b) => (a.purchaseDate < b.purchaseDate ? -1 : a.purchaseDate > b.purchaseDate ? 1 : 0));
+  purchases.sort((a, b) => compareStrings(a.purchaseDate, b.purchaseDate));
   return {
     errors,
     value: {
@@ -1112,18 +1068,6 @@ export function formToOffering(form: EsppForm, existing: EsppOffering | null, id
       lookback: form.lookback,
       purchases,
     },
-  };
-}
-
-export function lotFor(o: EsppOffering, p: EsppPurchase): EsppLot {
-  return {
-    offeringDate: o.offeringDate,
-    offeringFmv: o.offeringFmv,
-    discountPct: o.discountPct,
-    purchaseDate: p.purchaseDate,
-    purchaseFmv: p.purchaseFmv,
-    price: p.price,
-    shares: p.shares,
   };
 }
 
@@ -1177,4 +1121,143 @@ export function describeError(e: unknown): string {
   if (e instanceof EquityStorageError) return `${e.message} (${e.code})`;
   if (e instanceof Error) return e.message;
   return String(e);
+}
+
+// ------------------------------------------------------------------ settings form
+export interface ManualPriceRow {
+  symbol: string;
+  price: string;
+  currency: string;
+}
+
+/** The Settings dialog's fields as typed. */
+export interface SettingsForm {
+  leave: string;
+  taxRules: TaxRules;
+  withholding: WithholdingText;
+  labels: Record<WithholdingBucket, string>;
+  rounding: RoundingRule;
+  taxMethod: Settings["rsuTaxMethod"];
+  manual: readonly ManualPriceRow[];
+  lookback: boolean;
+  refund: boolean;
+  accountId: string | null;
+  /** Wealthfolio tickers per tracked symbol, as typed (comma, space or semicolon separated). */
+  tickerText: Record<string, string>;
+  rsuWindow: string;
+  esppWindow: string;
+}
+
+/** Validates the Settings form into the next Settings (other fields kept from `base`). `symbols`: the tracked symbols. */
+export function formToSettings(f: SettingsForm, base: Settings, symbols: readonly string[]): FormResult<Settings> {
+  const errors: string[] = [];
+  if (f.leave && !isIsoDate(f.leave)) errors.push("Leave date must be a valid date.");
+  const wh = parseWithholding(f.withholding, withholdingBuckets({ taxRules: f.taxRules, withholdingLabels: f.labels }), false);
+  errors.push(...wh.errors);
+  const manualPrices: Record<string, number> = {};
+  const manualCurrencies: Record<string, string> = {};
+  for (const r of f.manual) {
+    if (!r.symbol.trim() && !r.price.trim()) continue;
+    const price = parseNumber(r.price);
+    const currency = r.currency.trim() ? validCurrency(r.currency) : null;
+    if (!r.symbol.trim() || price == null || price < 0) errors.push(`Manual price for "${r.symbol || "(blank)"}" needs a symbol and a price of zero or more.`);
+    else if (r.currency.trim() && !currency) errors.push(`Manual price for ${normSymbol(r.symbol)}: currency must be a three-letter code such as USD or EUR.`);
+    else {
+      manualPrices[normSymbol(r.symbol)] = price;
+      if (currency) manualCurrencies[normSymbol(r.symbol)] = currency;
+    }
+  }
+  const withholdingLabels = Object.fromEntries(WITHHOLDING_BUCKETS.filter(({ bucket }) => f.labels[bucket].trim()).map(({ bucket }) => [bucket, f.labels[bucket].trim()]));
+  const rw = parseNumber(f.rsuWindow);
+  const ew = parseNumber(f.esppWindow);
+  for (const [label, n] of [["RSU", rw], ["ESPP", ew]] as const) if (n == null || n < 0 || n > 60 || !Number.isInteger(n)) errors.push(`${label} match window must be a whole number of days from 0 to 60.`);
+  const tickers: Record<string, string[]> = {};
+  const owner = new Map<string, string>();
+  for (const sym of symbols) {
+    const list = [...new Set((f.tickerText[sym] ?? "").split(/[\s,;]+/).map(normSymbol).filter(Boolean))];
+    // Only the symbol itself is the default; don't store it alone.
+    if (list.length === 0 || (list.length === 1 && list[0] === sym)) continue;
+    for (const t of list) {
+      const other = owner.get(t) ?? (t !== sym && symbols.includes(t) ? t : undefined);
+      if (other && other !== sym) errors.push(`Ticker ${t} can't belong to both ${other} and ${sym}.`);
+      owner.set(t, sym);
+    }
+    tickers[sym] = list;
+  }
+  if (errors.length) return { errors };
+  return {
+    errors,
+    value: {
+      ...base,
+      leaveDate: f.leave || null,
+      taxRules: f.taxRules,
+      withholding: wh.value!,
+      withholdingLabels,
+      roundingRule: f.rounding,
+      rsuTaxMethod: f.taxMethod,
+      manualPrices,
+      manualCurrencies,
+      defaultAccountId: f.accountId,
+      esppLookback: f.lookback,
+      esppRefundOnLeave: f.refund,
+      tickers,
+      linkWindowRsuDays: rw!,
+      linkWindowEsppDays: ew!,
+    },
+  };
+}
+
+// ------------------------------------------------------------------ record a vest or purchase
+/** The record-vest form's fields as typed. */
+export interface RecordVestForm {
+  shares: string;
+  fmv: string;
+  withheld: string;
+  /** Sell-to-cover sale price; blank uses the FMV. Only read under the sell-to-cover tax method. */
+  coverPrice: string;
+  withholding: WithholdingText;
+}
+
+/**
+ * The vest as recorded from the form, under the tax method in Settings: a vest recorded the other way is
+ * converted (its sell-to-cover sale kept or dropped). Clears any snooze.
+ */
+export function recordVest(vest: VestEvent, f: RecordVestForm, settings: Settings): FormResult<VestEvent> {
+  const s = parseNumber(f.shares);
+  const fmv = parseNumber(f.fmv);
+  const w = parseNumber(f.withheld);
+  const errors: string[] = [];
+  if (s == null || s < 0) errors.push("Actual shares must be zero or more.");
+  if (fmv == null || fmv <= 0) errors.push("FMV must be more than zero.");
+  if (w == null || w < 0) errors.push("Withheld shares must be zero or more.");
+  if (s != null && w != null && w > s) errors.push("Withheld shares cannot exceed actual shares.");
+  const cover = (settings.rsuTaxMethod ?? "withhold") === "sell-to-cover";
+  const cp = cover && f.coverPrice.trim() ? parseNumber(f.coverPrice) : null;
+  if (cover && f.coverPrice.trim() && (cp == null || cp <= 0)) errors.push("Sale price must be more than zero, or empty to use the FMV.");
+  const wh = parseWithholding(f.withholding, withholdingBuckets(settings), false);
+  errors.push(...wh.errors);
+  if (errors.length) return { errors };
+  const confirmed = confirmVest(vest, { shares: s!, fmv: fmv!, sharesWithheld: w! });
+  delete confirmed.snoozedUntil;
+  confirmed.withholding = wh.value!;
+  if (cover) confirmed.sellToCover = { ...(cp != null ? { price: cp } : {}), ...(vest.sellToCover?.activityId ? { activityId: vest.sellToCover.activityId } : {}) };
+  else delete confirmed.sellToCover;
+  return { value: confirmed, errors };
+}
+
+/** The offering's price per share for a purchase at `purchaseFmv`; null without a positive FMV. */
+export const paidPrice = (o: EsppOffering, purchaseFmv: number | null): number | null =>
+  purchaseFmv != null && purchaseFmv > 0 ? esppPurchasePrice({ offeringFmv: o.offeringFmv, purchaseFmv, discountPct: o.discountPct, lookback: o.lookback }) : null;
+
+/** The expected purchase as recorded from the form. A blank price uses the offering's computed price. */
+export function recordPurchase(o: EsppOffering, purchase: EsppPurchase, f: { shares: string; fmv: string; price: string }): FormResult<EsppPurchase> {
+  const s = parseNumber(f.shares);
+  const fmv = parseNumber(f.fmv);
+  const pr = f.price.trim() ? parseNumber(f.price) : paidPrice(o, fmv);
+  const errors: string[] = [];
+  if (s == null || s <= 0) errors.push("Shares must be more than zero.");
+  if (fmv == null || fmv <= 0) errors.push("Purchase FMV must be more than zero.");
+  if (pr == null || pr <= 0) errors.push("Price paid must be more than zero.");
+  if (errors.length) return { errors };
+  return { value: { ...purchase, shares: s!, purchaseFmv: fmv!, price: pr!, totalPaid: roundMoney(s! * pr!), status: "confirmed" }, errors };
 }

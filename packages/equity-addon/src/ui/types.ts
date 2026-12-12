@@ -22,6 +22,7 @@ export interface Actions {
   saveSettings(s: Settings): Promise<void>;
   /** Replaces one vest inside an award (confirm, snooze, skip). */
   replaceVest(awardId: string, vestId: string, next: Award["vests"][number]): Promise<void>;
+  replacePurchase(offeringId: string, purchaseId: string, next: EsppOffering["purchases"][number]): Promise<void>;
   /**
    * Addon-only lot bookkeeping in one save: add or remove links to Wealthfolio activities and upsert
    * sale records. Changes nothing in Wealthfolio.
@@ -56,12 +57,15 @@ export interface Openers {
 
 export interface TabProps {
   data: Data;
-  prices: PriceMap;
   pricing: PricingCtx;
-  today: ISODate;
-  actions: Actions;
-  runtime: Runtime;
   open: Openers;
   /** Wealthfolio links, logging and sale mapping. */
   sync: Sync;
+}
+
+/** The Overview also charts price history and links to holdings. */
+export interface OverviewProps extends TabProps {
+  prices: PriceMap;
+  today: ISODate;
+  runtime: Runtime;
 }

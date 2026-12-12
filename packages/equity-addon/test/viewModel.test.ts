@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SETTINGS, EquityRepository, ValueTooLargeError, confirmVest, type Award, type EsppOffering, type Settings, type VestEvent } from "equity-core";
+import { addMonths, awardLabel, DEFAULT_SETTINGS, EquityRepository, ValueTooLargeError, confirmVest, type Award, type EsppOffering, type Settings, type VestEvent } from "equity-core";
 import {
   electionFor,
+  electionText,
+  formToSettings,
+  paidPrice,
+  recordPurchase,
+  recordVest,
+  withholdingText,
+  type SettingsForm,
   parseWithholding,
   withholdingFor,
-  addMonths,
-  awardLabel,
   awardShareSplit,
   awardToForm,
   cumulativeSeries,
@@ -305,7 +310,6 @@ describe("vestRow", () => {
     const v = mkVest("a", "2027-03-01");
     const r = vestRow(mkAward({ id: "a", symbol: "NOPE", vests: [v] }), v, ctx());
     expect(r.fmv).toBeNull();
-    expect(r.value).toBeNull();
   });
 });
 
@@ -528,7 +532,7 @@ describe("esppStatus and esppRows", () => {
     expect(esppStatus("2027-12-02", TODAY).label).toBe("Not yet (365 days)");
   });
   it("builds a row per non-skipped purchase with current value, gain, qualifying date and status", () => {
-    const { rows } = esppRows([offeringX], ctx());
+    const rows = esppRows([offeringX], ctx());
     expect(rows.map((r) => r.purchase.id)).toEqual(["p2", "p1", "p3"]); // newest purchase first
     const p1 = rows.find((r) => r.purchase.id === "p1")!;
     expect(p1).toMatchObject({ currentValue: 440, gain: 100, qualifyingDate: "2027-05-01" });
@@ -538,14 +542,14 @@ describe("esppStatus and esppRows", () => {
     expect(p3.status!.qualified).toBe(true);
   });
   it("has no qualifying date or status under tax rules none", () => {
-    const { rows } = esppRows([offeringX], ctx({ taxRules: "none" }));
+    const rows = esppRows([offeringX], ctx({ taxRules: "none" }));
     expect(rows.every((r) => r.qualifyingDate === null && r.status === null)).toBe(true);
   });
   it("keeps expected purchases after the leave date but flags them; drops skipped; null value without price", () => {
     const withSkip: EsppOffering = { ...offeringX, purchases: [...offeringX.purchases, { ...offeringX.purchases[0]!, id: "p4", status: "skipped" }] };
     const r = esppRows([withSkip], ctx({ leaveDate: "2027-01-01" }));
-    expect(r.rows.map((x) => [x.purchase.id, x.afterLeave])).toEqual([["p2", true], ["p1", false], ["p3", false]]);
-    expect(esppRows([{ ...offeringX, symbol: "NOPE" }], ctx()).rows[0]!.gain).toBeNull();
+    expect(r.map((x) => [x.purchase.id, x.afterLeave])).toEqual([["p2", true], ["p1", false], ["p3", false]]);
+    expect(esppRows([{ ...offeringX, symbol: "NOPE" }], ctx())[0]!.gain).toBeNull();
   });
   it("leaves flagged purchases out of upcoming events", () => {
     expect(upcomingEvents([], [offeringX], ctx({ leaveDate: "2027-01-01" })).map((e) => e.key)).not.toContain("p:o1:p2");
@@ -679,5 +683,80 @@ describe("describeError", () => {
   it("falls back to the message", () => {
     expect(describeError(new Error("boom"))).toBe("boom");
     expect(describeError("s")).toBe("s");
+  });
+});
+
+describe("formToSettings", () => {
+  const form = (over: Partial<SettingsForm> = {}): SettingsForm => ({
+    leave: "",
+    taxRules: "us",
+    withholding: withholdingText(DEFAULT_SETTINGS.withholding),
+    labels: { incomeTax: "", regionalTax: "", social: "" },
+    rounding: DEFAULT_SETTINGS.roundingRule,
+    taxMethod: "withhold",
+    manual: [],
+    lookback: DEFAULT_SETTINGS.esppLookback,
+    refund: DEFAULT_SETTINGS.esppRefundOnLeave,
+    accountId: null,
+    tickerText: {},
+    rsuWindow: "5",
+    esppWindow: "5",
+    ...over,
+  });
+  it("builds settings from the fields, keeping symbol-only tickers out", () => {
+    const r = formToSettings(
+      form({ leave: "2027-06-30", manual: [{ symbol: " acme ", price: "12.5", currency: "eur" }, { symbol: "", price: "", currency: "" }], tickerText: { ACME: "ACME", INIT: "init, init.l" }, labels: { incomeTax: " Fed ", regionalTax: "", social: "" } }),
+      DEFAULT_SETTINGS,
+      ["ACME", "INIT"],
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.value).toMatchObject({ leaveDate: "2027-06-30", manualPrices: { ACME: 12.5 }, manualCurrencies: { ACME: "EUR" }, tickers: { INIT: ["INIT", "INIT.L"] }, withholdingLabels: { incomeTax: "Fed" } });
+  });
+  it("reports every bad field", () => {
+    const r = formToSettings(form({ leave: "nope", rsuWindow: "61", manual: [{ symbol: "X", price: "-1", currency: "" }], tickerText: { A: "B", B: "B" } }), DEFAULT_SETTINGS, ["A", "B"]);
+    expect(r.value).toBeUndefined();
+    expect(r.errors).toEqual([
+      "Leave date must be a valid date.",
+      'Manual price for "X" needs a symbol and a price of zero or more.',
+      "RSU match window must be a whole number of days from 0 to 60.",
+      "Ticker B can't belong to both B and A.",
+    ]);
+  });
+  it("totals the election, or a dash while a field isn't a number", () => {
+    expect(electionText({ incomeTaxPct: "22", regionalTaxPct: "5.5", socialPct: "0" })).toBe("27.5%");
+    expect(electionText({ incomeTaxPct: "x", regionalTaxPct: "0", socialPct: "0" })).toBe("-");
+  });
+});
+
+describe("recordVest", () => {
+  const form = { shares: "100", fmv: "50", withheld: "30", coverPrice: "", withholding: withholdingText(DEFAULT_SETTINGS.withholding) };
+  it("confirms the vest, clearing the snooze", () => {
+    const v = { ...mkVest("a", "2026-11-01"), status: "awaiting-confirmation" as const, snoozedUntil: "2026-12-20" };
+    const r = recordVest(v, form, { ...DEFAULT_SETTINGS, rsuTaxMethod: "withhold" }).value!;
+    expect(r).toMatchObject({ status: "confirmed", withholding: DEFAULT_SETTINGS.withholding });
+    expect(r.snoozedUntil).toBeUndefined();
+    expect(r.sellToCover).toBeUndefined();
+  });
+  it("keeps a sell-to-cover sale under that method, with an optional price", () => {
+    const v = mkVest("a", "2026-11-01");
+    const cover = { ...DEFAULT_SETTINGS, rsuTaxMethod: "sell-to-cover" as const };
+    expect(recordVest(v, form, cover).value!.sellToCover).toEqual({});
+    expect(recordVest(v, { ...form, coverPrice: "51" }, cover).value!.sellToCover).toEqual({ price: 51 });
+    expect(recordVest(v, { ...form, coverPrice: "0" }, cover).errors).toEqual(["Sale price must be more than zero, or empty to use the FMV."]);
+  });
+  it("rejects more withheld than actual shares", () => {
+    expect(recordVest(mkVest("a", "2026-11-01"), { ...form, withheld: "101" }, DEFAULT_SETTINGS).errors).toEqual(["Withheld shares cannot exceed actual shares."]);
+  });
+});
+
+describe("recordPurchase", () => {
+  const purchase = offeringX.purchases.find((p) => p.status === "forecast")!;
+  it("uses the computed price when blank, else the typed one", () => {
+    const computed = recordPurchase(offeringX, purchase, { shares: "10", fmv: "40", price: "" }).value!;
+    expect(computed.price).toBe(paidPrice(offeringX, 40));
+    expect(recordPurchase(offeringX, purchase, { shares: "3", fmv: "40", price: "33.333" }).value).toMatchObject({ price: 33.333, totalPaid: 100, status: "confirmed" });
+  });
+  it("needs shares, FMV and a price", () => {
+    expect(recordPurchase(offeringX, purchase, { shares: "0", fmv: "", price: "" }).errors).toEqual(["Shares must be more than zero.", "Purchase FMV must be more than zero.", "Price paid must be more than zero."]);
   });
 });

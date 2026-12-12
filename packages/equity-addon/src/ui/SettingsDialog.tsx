@@ -1,31 +1,16 @@
 import { useEffect, useState } from "react";
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Tabs, TabsContent, TabsList, TabsTrigger } from "@wealthfolio/ui";
-import { DEFAULT_WITHHOLDING_LABELS, isIsoDate, withholdingTotalPct, type RoundingRule, type Settings, type StockSplit, type TaxRules, type WithholdingBucket } from "equity-core";
-import { describeError, parseNumber, parseWithholding, withholdingBuckets, withholdingText, type WithholdingText } from "../viewModel";
-import { normSymbol } from "../prices";
+import { Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Tabs, TabsContent, TabsList, TabsTrigger } from "@wealthfolio/ui";
+import { DEFAULT_WITHHOLDING_LABELS, WITHHOLDING_BUCKETS, type RoundingRule, type Settings, type StockSplit, type TaxRules, type WithholdingBucket } from "equity-core";
+import { describeError, electionText, formToSettings, withholdingBuckets, withholdingText, type ManualPriceRow, type WithholdingText } from "../viewModel";
 import { writableAccounts } from "../activities";
-import { fmtDate, validCurrency } from "../format";
+import { fmtDate } from "../format";
 import { splitLabel } from "../lotsView";
 import type { AccountOption, Runtime } from "../runtime";
 import { DataPanel, type TaxSnapshotFn } from "./DataPanel";
-import { ErrorList, Field, Notice, SelectField, SwitchField, submitOnEnter } from "./parts";
+import { ErrorList, Field, Notice, SelectField, SwitchField, submitOnEnter, FormFooter, useSave } from "./parts";
 import type { Actions } from "./types";
 
-interface ManualRow {
-  symbol: string;
-  price: string;
-  currency: string;
-}
-
-const LABEL_BUCKETS: readonly WithholdingBucket[] = ["incomeTax", "regionalTax", "social"];
-
 const NO_ACCOUNT = "__none";
-
-/** The total of the bucket fields as typed, or a dash while one isn't a number. */
-export function electionText(t: WithholdingText): string {
-  const n = [t.incomeTaxPct, t.regionalTaxPct, t.socialPct].map(parseNumber);
-  return n.some((x) => x == null) ? "-" : `${withholdingTotalPct({ incomeTaxPct: n[0]!, regionalTaxPct: n[1]!, socialPct: n[2]! })}%`;
-}
 
 export function SettingsDialog(p: { open: boolean; onClose: () => void; settings: Settings; actions: Actions; runtime: Runtime; symbols: readonly string[]; onApplySplit: (split: StockSplit) => void; taxSnapshot: TaxSnapshotFn }) {
   return (
@@ -44,7 +29,7 @@ function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit, sy
   const buckets = withholdingBuckets({ taxRules, withholdingLabels: labels });
   const [rounding, setRounding] = useState<RoundingRule>(s.roundingRule);
   const [taxMethod, setTaxMethod] = useState<Settings["rsuTaxMethod"]>(s.rsuTaxMethod ?? "withhold");
-  const [manual, setManual] = useState<ManualRow[]>(Object.entries(s.manualPrices).map(([symbol, price]) => ({ symbol, price: String(price), currency: s.manualCurrencies[symbol] ?? "" })));
+  const [manual, setManual] = useState<ManualPriceRow[]>(Object.entries(s.manualPrices).map(([symbol, price]) => ({ symbol, price: String(price), currency: s.manualCurrencies[symbol] ?? "" })));
   const [lookback, setLookback] = useState(s.esppLookback);
   const [refund, setRefund] = useState(s.esppRefundOnLeave);
   const [accountId, setAccountId] = useState(s.defaultAccountId ?? NO_ACCOUNT);
@@ -53,8 +38,7 @@ function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit, sy
   const [esppWindow, setEsppWindow] = useState(String(s.linkWindowEsppDays));
   const [accounts, setAccounts] = useState<AccountOption[] | null>(null);
   const [accountErr, setAccountErr] = useState<string | null>(null);
-  const [errors, setErrors] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
+  const { errors, setErrors, busy, run } = useSave();
 
   useEffect(() => {
     let live = true;
@@ -68,68 +52,18 @@ function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit, sy
   }, [runtime]);
 
   const save = async () => {
-    const errs: string[] = [];
-    if (leave && !isIsoDate(leave)) errs.push("Leave date must be a valid date.");
-    const wh = parseWithholding(withholding, buckets, false);
-    errs.push(...wh.errors);
-    const manualPrices: Record<string, number> = {};
-    const manualCurrencies: Record<string, string> = {};
-    for (const r of manual) {
-      if (!r.symbol.trim() && !r.price.trim()) continue;
-      const price = parseNumber(r.price);
-      const currency = r.currency.trim() ? validCurrency(r.currency) : null;
-      if (!r.symbol.trim() || price == null || price < 0) errs.push(`Manual price for "${r.symbol || "(blank)"}" needs a symbol and a price of zero or more.`);
-      else if (r.currency.trim() && !currency) errs.push(`Manual price for ${normSymbol(r.symbol)}: currency must be a three-letter code such as USD or EUR.`);
-      else {
-        manualPrices[normSymbol(r.symbol)] = price;
-        if (currency) manualCurrencies[normSymbol(r.symbol)] = currency;
-      }
-    }
-    const withholdingLabels = Object.fromEntries(LABEL_BUCKETS.filter((b) => labels[b].trim()).map((b) => [b, labels[b].trim()]));
-    const rw = parseNumber(rsuWindow);
-    const ew = parseNumber(esppWindow);
-    for (const [label, n] of [["RSU", rw], ["ESPP", ew]] as const) if (n == null || n < 0 || n > 60 || !Number.isInteger(n)) errs.push(`${label} match window must be a whole number of days from 0 to 60.`);
-    const tickers: Record<string, string[]> = {};
-    const owner = new Map<string, string>();
-    for (const sym of symbols) {
-      const list = [...new Set((tickerText[sym] ?? "").split(/[\s,;]+/).map(normSymbol).filter(Boolean))];
-      // Only the symbol itself is the default; don't store it alone.
-      if (list.length === 0 || (list.length === 1 && list[0] === sym)) continue;
-      for (const t of list) {
-        const other = owner.get(t) ?? (t !== sym && symbols.includes(t) ? t : undefined);
-        if (other && other !== sym) errs.push(`Ticker ${t} can't belong to both ${other} and ${sym}.`);
-        owner.set(t, sym);
-      }
-      tickers[sym] = list;
-    }
-    setErrors(errs);
-    if (errs.length) return;
-    const next: Settings = {
-      ...s,
-      leaveDate: leave || null,
-      taxRules,
-      withholding: wh.value!,
-      withholdingLabels,
-      roundingRule: rounding,
-      rsuTaxMethod: taxMethod,
-      manualPrices,
-      manualCurrencies,
-      defaultAccountId: accountId === NO_ACCOUNT ? null : accountId,
-      esppLookback: lookback,
-      esppRefundOnLeave: refund,
-      tickers,
-      linkWindowRsuDays: rw!,
-      linkWindowEsppDays: ew!,
-    };
-    setBusy(true);
-    try {
+    const r = formToSettings(
+      { leave, taxRules, withholding, labels, rounding, taxMethod, manual, lookback, refund, accountId: accountId === NO_ACCOUNT ? null : accountId, tickerText, rsuWindow, esppWindow },
+      s,
+      symbols,
+    );
+    setErrors(r.errors);
+    const next = r.value;
+    if (!next) return;
+    await run(async () => {
       await actions.saveSettings(next);
       onClose();
-    } catch (e) {
-      setErrors([describeError(e)]);
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const usable = accounts ? writableAccounts(accounts) : [];
@@ -234,7 +168,7 @@ function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit, sy
               hint="United States: ESPP qualifying dates, long-term dates and possible wash sales. Other: none of these; an ESPP sale's income is its purchase discount."
             />
             <div className="grid gap-3 sm:grid-cols-3">
-              {LABEL_BUCKETS.map((b, i) => (
+              {WITHHOLDING_BUCKETS.map(({ bucket: b }, i) => (
                 <Field
                   key={b}
                   label={`Withholding bucket ${i + 1} name`}
@@ -325,13 +259,7 @@ function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit, sy
                       size="sm"
                       variant="outline"
                       disabled={busy}
-                      onClick={() => {
-                        setBusy(true);
-                        actions
-                          .undoSplit(sp)
-                          .catch((e) => setErrors([describeError(e)]))
-                          .finally(() => setBusy(false));
-                      }}
+                      onClick={() => void run(() => actions.undoSplit(sp))}
                     >
                       Undo
                     </Button>
@@ -355,14 +283,7 @@ function SettingsBody({ settings: s, actions, runtime, onClose, onApplySplit, sy
       {tab !== "data" ? (
         <>
           <ErrorList errors={errors} />
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
-              Cancel
-            </Button>
-            <Button type="button" onClick={() => { void save(); }} disabled={busy}>
-              Save settings
-            </Button>
-          </DialogFooter>
+          <FormFooter busy={busy} onCancel={onClose} onSave={() => void save()} saveLabel="Save settings" />
         </>
       ) : null}
     </div>

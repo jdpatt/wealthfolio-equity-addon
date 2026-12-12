@@ -3,56 +3,43 @@
 ![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)
 ![Wealthfolio 3.13+](https://img.shields.io/badge/Wealthfolio-%E2%89%A5%203.13-informational.svg)
 
-A Wealthfolio addon that tracks RSU awards and ESPP purchases, and forecasts what vests next.
+A [Wealthfolio](https://github.com/wealthfolio/wealthfolio) addon that tracks RSU awards and ESPP purchases, and forecasts what vests next. **These are estimates for your own overview. They are not tax or financial advice.**
+
+- **Overview**: owned and unvested shares, next vest, what's coming up, vest income by year, the value of your owned shares over time, and a future-vesting chart.
+- **Awards** and **ESPP**: your vested shares and purchases, with shares held, gain and whether Wealthfolio has them; your awards and offerings with their schedules.
+- **Activity**: everything received, sold and moved out, with the Wealthfolio activity it is linked to.
+- **Review list**: vests and purchases to record, shares to link or log in Wealthfolio, sales to map to the lots they came from, and stock splits.
+- Withholding in three buckets you can rename, globally or per award; sell to cover; manual prices; a leave date; US or other tax rules.
+- JSON export and import, and a yearly tax snapshot for a tax tool.
+- An eye button that hides amounts on screen.
 
 <div align="center">
-  <img src="docs/wealthfolio-equity.png" alt="Example" width="75%">
+  <img src="docs/wealthfolio-equity.png" alt="Example" width="60%">
 </div>
-
-- Overview: owned vs unvested shares (donut and breakdown), next vest, coming up, vest income by year (recorded and estimated), the value of your owned shares over time with vests, purchases and sales marked, and a future-vesting chart.
-- Awards: vested shares, and your awards with each one's upcoming vests tucked under its row.
-- An eye button that hides amounts, prices and share counts on screen (dialogs still show them).
-- ESPP: offerings and purchases with subscription price, purchase FMV, purchase price, amount paid and qualifying status.
-- Needs-input prompts for vests whose date has passed: record actuals, snooze 7 days, or skip. The sidebar shows "Equity (N)".
-- Withholding split into three percents, income tax, regional tax and social (US: federal, state and other, such as Social Security and Medicare), with names you can change: global, with a per-award override of any of them, and kept with each recorded vest. The election is their sum. Share rounding.
-- Works outside the US: amounts in your stock's currency and dates and numbers in Wealthfolio's format, and a tax rules setting that turns off the US-only rules (see [Outside the US](#outside-the-us)).
-- Manual prices for symbols you do not hold, and a leave date that drops later events.
-- JSON export and import with a preview.
-- Tax snapshot: one year's RSU vests (recorded and upcoming) and ESPP sales as JSON for a tax tool.
-
-**These are estimates for your own overview. They are not tax or financial advice.**
 
 ## Install
 
-1. Build the zip (see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)) or download `equity-comp.zip` from Releases once published.
+1. Build the zip (see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)) or download `equity-comp.zip` from Releases.
 2. In Wealthfolio, open Settings, then Add-ons, and install from file.
-3. Review the permissions and approve. "Equity" appears in the sidebar.
+3. Review the permissions carefully and approve. "Equity" appears in the sidebar.
 
-Needs Wealthfolio 3.13.0 or later.
+Needs [Wealthfolio](https://github.com/wealthfolio/wealthfolio) [3.13.0](https://github.com/wealthfolio/wealthfolio/releases/tag/v3.13.0) or later.
 
-Installing a newer zip over the old one keeps your data. Uninstalling deletes it, so export first (⋮ > Settings > Data).
+Installing a newer zip over the old one keeps your data. Uninstalling an add-on deletes it storage, so export first (⋮ > Settings > Data).
 
 ## Using it
 
-Tabs: Overview, Awards, ESPP, Activity. "Add award" and "Add ESPP" are at the top right. Settings, Data, "Review Wealthfolio items" and a link to your equity account are in the ⋮ menu.
+Tabs: Overview, Awards, ESPP, Activity. "Add award" and "Add ESPP" are at the top right. The ⋮ menu has "Review Wealthfolio items", a link to your equity account, "Record a stock split..." and Settings (with Data: export, import, tax snapshot, repair index).
 
-When something needs you, the Overview shows an amber banner. Review opens one list: vests to record, received shares not yet in Wealthfolio (link to an existing activity or log a transfer in), past ESPP purchases to record, sales and transfers out to map to the vests or purchases they came from, skipped items, and any difference between the shares tracked here and Wealthfolio's holding in the equity account. Each row has one main button and a ⋮ menu (snooze, skip, don't track, keep skipped). If your employer sells shares to cover the tax instead of withholding them, set that in Settings. A vest or purchase's own ⋮ menu has Sell, which records a sale of all or part of it in the equity account with its lot note, and can also record a sale or move that Wealthfolio has no activity for. The Awards tab lists vested shares and the ESPP tab lists purchases, each with shares held, sale dates, gain and whether Wealthfolio has them. Activity lists everything received, sold and moved out, newest first, with the Wealthfolio activity each one is linked to; filter by type or symbol.
+Start in Settings: pick the equity account your shares arrive in (an active account in transactions mode), your tax rules, withholding split and whether your employer withholds shares or sells to cover.
 
-A stock split you add to the equity account in Wealthfolio is handled automatically: the addon checks Wealthfolio's holding to see whether your records here are still pre-split (it restates them) or already post-split (it only notes the split), and asks when that isn't clear. Undo is in Settings; a split Wealthfolio doesn't have can be recorded from the ⋮ menu.
+When something needs you, the Overview shows a banner. Review opens one list; each row has one main button and a ⋮ menu (snooze, skip, don't track). A vest or purchase's own ⋮ menu has Sell, which adds a sale to the equity account, and can record a sale or move that Wealthfolio has no activity for.
 
-A sale below the lot's cost within 30 days of another vest or ESPP purchase of the same symbol (received or still expected) is marked "Possible wash sale" (a vest or purchase whose shares all went in the same sale doesn't count). It is only a flag; the loss and cost basis are not adjusted.
-
-Settings: tax rules (United States or other) and the names of the withholding buckets, leave date, withholding split and rounding, whether your employer withholds shares or sells to cover, manual prices (with their currency), the ticker(s) Wealthfolio uses for each symbol (current first, for a renamed stock), ESPP defaults, equity account (where your shares arrive; an active account in transactions mode) and how many days around a vest or purchase to look for its deposit. Applied stock splits, with Undo. Data: export, tax snapshot, import with preview, repair index.
+Stock splits added in Wealthfolio are handled automatically: the addon compares its records with Wealthfolio's holding and restates them if needed, and asks when it can't tell. Undo is in Settings.
 
 ## Outside the US
 
-The addon tracks awards, purchases, vests, sales and withholding the same way wherever you are. Three things adapt:
-
-- **Tax rules** (Settings): *United States* adds ESPP qualifying dates and the qualifying/disqualifying income split, long-term dates (more than a year) and possible wash sale flags (30 days). *Other* turns all of these off; an ESPP sale's income is then its purchase discount (purchase FMV minus the price you paid), and the rest is gain.
-- **Withholding names**: the three buckets default to Federal, State and Other under US rules and Income tax, Regional and Social otherwise. Rename them in Settings to match your payslip.
-- **Currency and format**: amounts show in the currency of your stock's Wealthfolio holding (or the currency you give a manual price), and numbers and dates follow Wealthfolio's formatting settings. Nothing is converted: if your symbols use different currencies, the Overview says so and totals add them as they are.
-
-The UI is in English.
+Everything is tracked the same way wherever you are. Set **tax rules** to *Other* to turn off the US-only rules (ESPP qualifying dates, long-term dates, wash sale flags), rename the **withholding buckets** to match your payslip, and amounts show in your **stock's currency** in Wealthfolio's number and date format. Nothing is converted: if your symbols use different currencies, the Overview says so. The UI is in English.
 
 ## Privacy and permissions
 
@@ -73,12 +60,7 @@ Writes happen only when you click and confirm: Log adds a transfer in of shares 
 
 ## How the numbers are made
 
-- The current price is the newest quote of a held symbol, else your manual price.
-- Unvested and future shares are valued at today's price, as a broker's equity page does. There is no price forecast.
-- Withheld shares are rounded from your election percent (the sum of the three buckets); net shares are the rest.
-- ESPP purchase price is the discounted lower of subscription price and purchase FMV (with lookback).
-
-Full rules: [docs/MODEL.md](docs/MODEL.md).
+Unvested shares are valued at today's price; there is no price forecast. How every figure is worked out: [docs/MODEL.md](docs/MODEL.md).
 
 ## Develop
 

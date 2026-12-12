@@ -6,7 +6,6 @@
  */
 
 interface Formatters {
-  money: Intl.NumberFormat;
   price: Intl.NumberFormat;
   shares: Intl.NumberFormat;
   currency: Intl.NumberFormat;
@@ -21,7 +20,6 @@ const DEFAULT_CURRENCY = "USD";
 
 function build(locale: string, currency: string): Formatters {
   return {
-    money: new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
     price: new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 4 }),
     shares: new Intl.NumberFormat(locale, { maximumFractionDigits: 4 }),
     currency: new Intl.NumberFormat(locale, { style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }),
@@ -81,7 +79,6 @@ export const displayCurrency = (): string => current.currency;
 
 const ok = (n: number | null | undefined): n is number => n != null && Number.isFinite(n);
 
-const rawMoney = (n: number | null | undefined): string => (ok(n) ? f.money.format(n) : "n/a");
 const rawPrice = (n: number | null | undefined): string => (ok(n) ? f.price.format(n) : "n/a");
 const rawShares = (n: number | null | undefined): string => (ok(n) ? f.shares.format(n) : "n/a");
 const rawCurrency = (n: number | null | undefined): string => (ok(n) ? f.currency.format(n) : "n/a");
@@ -91,12 +88,10 @@ const maskable =
   (n: number | null | undefined): string =>
     hidden ? HIDDEN : fmt(n);
 
-export const fmtMoney = maskable(rawMoney);
 export const fmtPrice = maskable(rawPrice);
 export const fmtShares = maskable(rawShares);
 /** A plain count (never hidden). */
 export const fmtCount = (n: number): string => f.shares.format(n);
-export const fmtPct = (n: number): string => `${f.shares.format(n)}%`;
 
 /** Amount in the display currency ("$1,234.50", "1.234,50 €"). */
 export const fmtCurrency = maskable(rawCurrency);
@@ -106,7 +101,7 @@ export const fmtCurrency0 = maskable(rawCurrency0);
  * The same formatters, never hidden: for dialogs, where values are confirmed or edited and must be visible even
  * with the eye toggle on.
  */
-export const shown = { fmtMoney: rawMoney, fmtPrice: rawPrice, fmtShares: rawShares, fmtCurrency: rawCurrency, fmtCurrency0: rawCurrency0 };
+export const shown = { fmtPrice: rawPrice, fmtShares: rawShares, fmtCurrency: rawCurrency };
 
 const RE = /^(\d{4})-(\d{2})(?:-(\d{2}))?/;
 const utc = (m: RegExpExecArray) => new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3] ?? 1)));

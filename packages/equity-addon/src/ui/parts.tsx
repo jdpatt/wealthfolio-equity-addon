@@ -3,12 +3,15 @@
  * Only utility classes that Wealthfolio's own screens use are used here, because the host stylesheet is
  * generated from the host's source and the addon ships no CSS of its own.
  */
-import { useId, type ReactNode } from "react";
-import type { LotRow } from "equity-core";
+import { useId, useState, type ReactNode } from "react";
 import {
   Alert,
   AlertDescription,
+  Button,
   Checkbox,
+  Dialog,
+  DialogContent,
+  DialogFooter,
   Input,
   Label,
   Select,
@@ -18,9 +21,10 @@ import {
   SelectValue,
   Switch,
 } from "@wealthfolio/ui";
+import { describeError } from "../viewModel";
 
 /** Small uppercase label above a card title (as on the goal page). */
-export function Kicker({ children }: { children: ReactNode }) {
+function Kicker({ children }: { children: ReactNode }) {
   return <div className="text-muted-foreground text-xs font-medium uppercase tracking-wider">{children}</div>;
 }
 
@@ -96,7 +100,7 @@ export function Field(p: {
   );
 }
 
-export interface Option<T extends string> {
+interface Option<T extends string> {
   value: T;
   label: string;
 }
@@ -149,11 +153,15 @@ export function SwitchField(p: { label: string; checked: boolean; onChange: (v: 
   );
 }
 
-/** A lot with no shares left here: all sold or moved out. */
-export const isGone = (r: Pick<LotRow, "holding">): boolean => r.holding === "sold" || r.holding === "moved";
-
 /** "Hide sold" for the Vested and Purchases tables: leaves out lots with no shares held. */
-export function HideSoldToggle({ checked, onChange, count }: { checked: boolean; onChange: (v: boolean) => void; count: number }) {
+/** "Hide sold", on by default: the rows to show, and the toggle (null while nothing is gone). */
+export function useHideSold<T>(rows: readonly T[], gone: (r: T) => boolean): { shown: readonly T[]; toggle: ReactNode } {
+  const [hide, setHide] = useState(true);
+  const count = rows.filter(gone).length;
+  return { shown: hide ? rows.filter((r) => !gone(r)) : rows, toggle: count > 0 ? <HideSoldToggle checked={hide} onChange={setHide} count={count} /> : null };
+}
+
+function HideSoldToggle({ checked, onChange, count }: { checked: boolean; onChange: (v: boolean) => void; count: number }) {
   const id = useId();
   return (
     <div className="flex items-center gap-2">
@@ -187,8 +195,6 @@ export async function copyText(text: string): Promise<string> {
   }
 }
 
-export const NA = <span className="text-muted-foreground">n/a</span>;
-
 /**
  * Wealthfolio sandboxes addons with `sandbox="allow-scripts"` only (no `allow-forms`), so the browser
  * aborts <form> submission before any submit event fires. Never use <form onSubmit> in this addon:
@@ -202,3 +208,65 @@ export function submitOnEnter(action: () => void) {
     action();
   };
 }
+
+/** Busy flag and errors of a dialog's save: `run` shows a thrown error in the dialog instead of closing it. */
+export function useSave() {
+  const [errors, setErrors] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const run = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await fn();
+    } catch (e) {
+      setErrors([describeError(e)]);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { errors, setErrors, busy, run };
+}
+
+/** Cancel and save buttons of a dialog form; both are off while saving. */
+export function FormFooter(p: { busy?: boolean; onCancel: () => void; onSave: () => void; saveLabel: ReactNode; cancelLabel?: string; saveDisabled?: boolean }) {
+  return (
+    <DialogFooter>
+      <Button type="button" variant="outline" onClick={p.onCancel} disabled={p.busy}>
+        {p.cancelLabel ?? "Cancel"}
+      </Button>
+      <Button type="button" onClick={p.onSave} disabled={p.busy || p.saveDisabled}>
+        {p.saveLabel}
+      </Button>
+    </DialogFooter>
+  );
+}
+
+/** A dialog open while `item` is set; its body renders only then. `wide`: a taller, wider form that scrolls. */
+export function ItemDialog<T>(p: { item: T | null | undefined; onClose: () => void; wide?: boolean; children: (item: T) => ReactNode }) {
+  return (
+    <Dialog open={p.item != null} onOpenChange={(o) => !o && p.onClose()}>
+      <DialogContent className={p.wide ? "max-h-[90vh] overflow-y-auto sm:max-w-2xl" : "sm:max-w-xl"}>{p.item != null ? p.children(p.item) : null}</DialogContent>
+    </Dialog>
+  );
+}
+
+/** A colour dot (or a wider bar for a shaded range) for chart legends. */
+export function Swatch({ color, wide = false }: { color: string; wide?: boolean }) {
+  return <span className={wide ? "inline-block h-2.5 w-4 rounded-sm" : "inline-block size-2.5 rounded-full"} style={{ backgroundColor: color }} aria-hidden="true" />;
+}
+
+/** A small chart legend, laid out at the end of a card heading. */
+export function Legend({ items }: { items: readonly { key: string; mark: ReactNode; label: ReactNode }[] }) {
+  return (
+    <ul className="text-muted-foreground flex flex-wrap justify-end gap-x-4 gap-y-1 text-xs">
+      {items.map((i) => (
+        <li key={i.key} className="flex items-center gap-1.5">
+          {i.mark}
+          {i.label}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The box around a chart tooltip. */
+export const TOOLTIP_BOX = "bg-popover text-popover-foreground rounded-md border p-2 text-xs shadow-md";

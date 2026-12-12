@@ -1,5 +1,4 @@
 import type { ISODate } from "./dates.js";
-import type { EsppPurchase, VestEvent } from "./model.js";
 
 export interface LeaveFilterResult<T> {
   included: T[];
@@ -7,6 +6,9 @@ export interface LeaveFilterResult<T> {
   /** The UI states "excludes N events". */
   excludedCount: number;
 }
+
+/** An event dated after the leave date (none without one). The leave date itself is not after. */
+export const isAfterLeave = (date: ISODate, leaveDate: ISODate | null | undefined): boolean => !!leaveDate && date > leaveDate;
 
 /**
  * Keeps items dated ON OR BEFORE the leave date (an event on the leave date itself is included).
@@ -23,9 +25,3 @@ export function filterByLeaveDate<T>(
   for (const it of items) (dateOf(it) <= leaveDate ? included : excluded).push(it);
   return { included, excluded, excludedCount: excluded.length };
 }
-
-export const filterVestsByLeaveDate = (vests: readonly VestEvent[], leaveDate: ISODate | null | undefined) =>
-  filterByLeaveDate(vests, (v) => v.vestDate, leaveDate);
-
-export const filterPurchasesByLeaveDate = (purchases: readonly EsppPurchase[], leaveDate: ISODate | null | undefined) =>
-  filterByLeaveDate(purchases, (p) => p.purchaseDate, leaveDate);

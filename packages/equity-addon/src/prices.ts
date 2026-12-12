@@ -250,11 +250,6 @@ export function resolveAll(raw: Record<string, RawSymbolData>, manualPrices: Rec
   return out;
 }
 
-/** One-shot convenience: fetch, then resolve against the manual prices. */
-export async function loadPrices(deps: PriceDeps, symbols: readonly string[], manualPrices: Record<string, number>, tickers: Readonly<Record<string, readonly string[]>> = {}): Promise<PriceMap> {
-  return resolveAll(await fetchRawPrices(deps, symbols, tickers), manualPrices);
-}
-
 /** Lookup helper tolerant of symbol case. */
 export const priceFor = (prices: PriceMap, symbol: string): SymbolPrice | undefined => prices[normSymbol(symbol)];
 

@@ -5,10 +5,9 @@
  * the addon writes one (`toActivityBasis`).
  */
 import type { ISODate } from "./dates.js";
-import { formatLotNote, parseLotNote, withLotNote, type AccountActivity, type ActivityPlanRow } from "./lots.js";
-import type { Award, EsppOffering, SaleEvent, StockSplit } from "./model.js";
+import { formatLotNote, lotKey, parseLotNote, saleLotKey, withLotNote, type AccountActivity, type ActivityPlanRow } from "./lots.js";
+import { roundQty, type Award, type EsppOffering, type SaleEvent, type StockSplit } from "./model.js";
 
-const r6 = (x: number) => Math.round(x * 1e6) / 1e6;
 
 /** Shares on `date` times this is the same holding in today's shares (product of later splits). */
 export function splitFactor(splits: readonly StockSplit[], symbol: string, date: ISODate): number {
@@ -17,25 +16,34 @@ export function splitFactor(splits: readonly StockSplit[], symbol: string, date:
   return f;
 }
 
+/**
+ * The same split: the same Wealthfolio SPLIT activity, or for splits recorded in the addon (no activity), the
+ * same symbol, date and ratio.
+ */
+export function sameSplit(a: StockSplit, b: StockSplit): boolean {
+  if (a.activityId || b.activityId) return a.activityId === b.activityId;
+  return a.symbol === b.symbol && a.date === b.date && a.ratio === b.ratio;
+}
+
 /** Scales the lot-note share counts in a comment by `k`; other text is kept. */
 export function scaleLotNote(comment: string, k: number): string {
   const tokens = parseLotNote(comment);
   if (k === 1 || tokens.length === 0) return comment;
-  return withLotNote(comment, formatLotNote(tokens.map((t) => (t.shares !== undefined ? { ...t, shares: r6(t.shares * k) } : t))));
+  return withLotNote(comment, formatLotNote(tokens.map((t) => (t.shares !== undefined ? { ...t, shares: roundQty(t.shares * k) } : t))));
 }
 
 /** A Wealthfolio activity in today's shares. `noteScale` scales its lot-note counts the same way. */
 export function normalizeActivity(a: AccountActivity, splits: readonly StockSplit[]): AccountActivity {
   const f = splitFactor(splits, a.symbol, a.date);
   if (f === 1 || a.type === "SPLIT") return a;
-  return { ...a, quantity: r6(a.quantity * f), unitPrice: a.unitPrice / f, noteScale: f };
+  return { ...a, quantity: roundQty(a.quantity * f), unitPrice: a.unitPrice / f, noteScale: f };
 }
 
 /** A planned activity (in today's shares) in the shares of its own date, for writing to Wealthfolio. */
 export function toActivityBasis(row: ActivityPlanRow, splits: readonly StockSplit[]): ActivityPlanRow {
   const f = splitFactor(splits, row.symbol, row.date);
   if (f === 1) return row;
-  return { ...row, quantity: r6(row.quantity / f), unitPrice: row.unitPrice * f, comment: scaleLotNote(row.comment, 1 / f) };
+  return { ...row, quantity: roundQty(row.quantity / f), unitPrice: row.unitPrice * f, comment: scaleLotNote(row.comment, 1 / f) };
 }
 
 export interface SplitRecords {
@@ -53,7 +61,7 @@ export interface SplitRecords {
  */
 export function applySplit(rec: { awards: readonly Award[]; offerings: readonly EsppOffering[]; sales: readonly SaleEvent[] }, split: Pick<StockSplit, "symbol" | "date" | "ratio" | "future">): SplitRecords {
   const r = split.ratio;
-  const n = (x: number) => r6(x * r);
+  const n = (x: number) => roundQty(x * r);
   const p = (x: number) => x / r;
   const pOpt = (x: number | undefined) => (x === undefined ? undefined : p(x));
   const nOpt = (x: number | undefined) => (x === undefined ? undefined : n(x));
@@ -86,11 +94,11 @@ export function applySplit(rec: { awards: readonly Award[]; offerings: readonly 
     };
   });
   const symbolOf = new Map<string, string>([
-    ...rec.awards.flatMap((a) => a.vests.map((v) => [`rsu:${v.id}`, a.symbol] as [string, string])),
-    ...rec.offerings.flatMap((o) => o.purchases.map((x) => [`espp:${x.id}`, o.symbol] as [string, string])),
+    ...rec.awards.flatMap((a) => a.vests.map((v) => [lotKey("rsu", v.id), a.symbol] as [string, string])),
+    ...rec.offerings.flatMap((o) => o.purchases.map((x) => [lotKey("espp", x.id), o.symbol] as [string, string])),
   ]);
   const sales = rec.sales
-    .filter((s) => !s.cover && symbolOf.get(`${s.sourceType}:${s.sourceId}`) === split.symbol && s.sellDate < split.date)
+    .filter((s) => !s.cover && symbolOf.get(saleLotKey(s)) === split.symbol && s.sellDate < split.date)
     .map((s) => ({ ...s, shares: n(s.shares), sellPrice: p(s.sellPrice) }));
   return { awards, offerings, sales };
 }

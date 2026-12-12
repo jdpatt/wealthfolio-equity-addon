@@ -7,7 +7,7 @@ import { AnimatedToggleGroup, Badge, Card, CardContent, Table, TableBody, TableC
 import { fmtCurrency, fmtDate, fmtPrice, fmtShares } from "../format";
 import { activityRows, type ActivityKind, type ActivityRow } from "../lotsView";
 import { CardHeading, SelectField } from "./parts";
-import { describeActivity, gainClass, WashSaleNote } from "./sync";
+import { describeActivity, gainClass, WashSaleNote } from "./lotStatus";
 import type { TabProps } from "./types";
 
 type Filter = "all" | "in" | "sold" | "moved";

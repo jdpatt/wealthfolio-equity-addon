@@ -3,7 +3,7 @@ import { renderToString } from "react-dom/server";
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import { beforeAll, describe, expect, it } from "vitest";
-import { EquityRepository, type SaleEvent, type Settings } from "equity-core";
+import { EquityRepository, type SaleEvent } from "equity-core";
 import { makeKv } from "../src/kv";
 import { runBoot } from "../src/boot";
 import { PriceService, type Runtime } from "../src/runtime";
@@ -11,11 +11,12 @@ import { HIDDEN, setHidden, shown } from "../src/format";
 import { AwardsTab } from "../src/ui/AwardsTab";
 import { EsppTab } from "../src/ui/EsppTab";
 import { ActivityTab } from "../src/ui/ActivityTab";
-import { LotStatus, type Sync } from "../src/ui/sync";
+import { LotStatus } from "../src/ui/lotStatus";
+import type { Sync } from "../src/ui/sync";
 import { lotsView, todoItems } from "../src/lotsView";
 import { needsInput } from "../src/viewModel";
 import { OverviewTab } from "../src/ui/OverviewTab";
-import type { Actions, Openers, TabProps } from "../src/ui/types";
+import type { Openers, OverviewProps } from "../src/ui/types";
 import { resolveAll } from "../src/prices";
 import acme from "../fixtures/acme-demo.json?raw";
 import { MemoryStorage } from "./helpers";
@@ -29,7 +30,7 @@ beforeAll(async () => {
 
 const html = (c: unknown, p: unknown) => renderToString(createElement(c as never, p as never)).replace(/<!-- -->/g, "");
 
-async function props(): Promise<TabProps> {
+async function props(): Promise<OverviewProps> {
   const repo = new EquityRepository(makeKv(new MemoryStorage()), { addonId: "equity-comp" });
   await repo.importAll(acme);
   await runBoot(repo, TODAY);
@@ -40,7 +41,6 @@ async function props(): Promise<TabProps> {
   );
   const runtime = { repo, today: () => TODAY, bootError: null, prices: new PriceService({} as never), listAccounts: async () => [], activities: {} as never, addonId: "equity-comp", setAwaiting: () => {}, log: () => {}, navigate: async () => {}, holdings: async () => [], onPortfolioUpdated: () => () => {}, hideValues: { get: () => false, set: async () => {} } } as Runtime;
   const noop = async () => {};
-  const actions: Actions = { saveAward: noop, deleteAward: noop, saveOffering: noop, deleteOffering: noop, saveSettings: noop as (s: Settings) => Promise<void>, replaceVest: noop, reload: noop, refreshPrices: noop, applyLotChanges: noop, setNotTracked: noop, removeSale: noop, logToWealthfolio: async () => [], sellInWealthfolio: async () => "", applySplit: noop, undoSplit: noop, forgetSplit: noop, unmapSale: noop };
   const open: Openers = { editAward: () => {}, deleteAward: () => {}, editOffering: () => {}, deleteOffering: () => {} };
   const data = { awards, offerings, settings, sales: [] };
   const view = lotsView(data, null, () => null, TODAY);
@@ -79,7 +79,7 @@ async function props(): Promise<TabProps> {
     lotActions: () => [],
     dialogs: null,
   };
-  return { data, prices, pricing: { today: TODAY, prices, settings }, today: TODAY, actions, runtime, open, sync };
+  return { data, prices, pricing: { today: TODAY, prices, settings }, today: TODAY, runtime, open, sync };
 }
 
 /** Server-render smoke test: each tab renders from the synthetic ACME fixture and shows its landmarks. */

@@ -15,9 +15,6 @@ export function scanVests(vests: readonly VestEvent[], today: ISODate): VestEven
   });
 }
 
-export const countAwaiting = (vests: readonly VestEvent[]): number =>
-  vests.filter((v) => v.status === "awaiting-confirmation").length;
-
 export interface VestActuals {
   shares?: number;
   fmv?: number;

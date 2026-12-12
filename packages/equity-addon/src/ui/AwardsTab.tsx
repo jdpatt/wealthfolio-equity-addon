@@ -1,7 +1,5 @@
 import { Fragment, useMemo, useState } from "react";
-import { Area, AreaChart, CartesianGrid, ReferenceArea, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import {
-  AnimatedToggleGroup,
   Button,
   Card,
   CardContent,
@@ -13,15 +11,15 @@ import {
   TableHeader,
   TableRow,
 } from "@wealthfolio/ui";
-import type { Award } from "equity-core";
-import { valuesHidden, fmtCurrency, fmtCurrency0, fmtDate, fmtMonthShort, fmtPrice, fmtShares } from "../format";
-import { awardLabel, awardShareSplit, CHART_RANGES, cumulativeSeries, unvestedRows, type ChartRange, type UnvestedRow } from "../viewModel";
-import { CardHeading, HideSoldToggle, isGone, Notice } from "./parts";
+import { awardLabel, isGone, type Award } from "equity-core";
+import { fmtCurrency, fmtDate, fmtPrice, fmtShares } from "../format";
+import { awardShareSplit, unvestedRows, type UnvestedRow } from "../viewModel";
+import { CardHeading, useHideSold } from "./parts";
 import { ActionsMenu } from "./menus";
-import { gainClass, lotGain, LotStatus, type Sync } from "./sync";
+import { GainCell, lotGain, LotStatus } from "./lotStatus";
+import type { Sync } from "./sync";
 import type { Openers, TabProps } from "./types";
 
-type Mode = "shares" | "value";
 
 export function AwardsTab({ data, pricing, open, sync }: TabProps) {
   const view = useMemo(() => unvestedRows(data.awards, pricing), [data.awards, pricing]);
@@ -47,16 +45,14 @@ export function AwardsTab({ data, pricing, open, sync }: TabProps) {
 
 /** Vests that delivered shares: what is still held, what was sold, and whether Wealthfolio has them. */
 function VestedCard({ awards, sync, us }: { awards: readonly Award[]; sync: Sync; us: boolean }) {
-  const [hideSold, setHideSold] = useState(true);
   const all = sync.view.rows.filter((r) => r.lot.type === "rsu").sort((a, b) => (a.lot.acquired < b.lot.acquired ? 1 : -1));
+  const { shown: rows, toggle } = useHideSold(all, isGone);
   if (all.length === 0) return null;
-  const soldCount = all.filter(isGone).length;
-  const rows = hideSold ? all.filter((r) => !isGone(r)) : all;
   const byId = new Map(awards.map((a) => [a.id, a]));
   return (
     <Card>
       <CardContent className="space-y-3 pt-6">
-        <CardHeading kicker="Vested" title="Vested shares" aside={soldCount > 0 ? <HideSoldToggle checked={hideSold} onChange={setHideSold} count={soldCount} /> : null} />
+        <CardHeading kicker="Vested" title="Vested shares" aside={toggle} />
         <p className="text-muted-foreground text-xs">Received is net of shares withheld for tax. Cost is the FMV at vest. Gain adds the gain on held shares and on mapped sales.</p>
         <Table aria-label="Vested shares">
           <TableHeader>
@@ -97,10 +93,7 @@ function VestedCard({ awards, sync, us }: { awards: readonly Award[]; sync: Sync
                   <TableCell className="text-end tabular-nums">{fmtShares(r.held)}</TableCell>
                   <TableCell className="text-end tabular-nums">{fmtPrice(r.lot.cost)}</TableCell>
                   <TableCell className="text-end tabular-nums">{r.held > 0 ? fmtCurrency(r.heldValue) : "–"}</TableCell>
-                  <TableCell className={`text-end tabular-nums ${gainClass(gain)}`}>
-                    {r.held > 0 || realized != null ? fmtCurrency(gain) : "–"}
-                    {realized != null && r.held > 0 ? <div className="text-muted-foreground text-xs">realized {fmtCurrency(realized)}</div> : null}
-                  </TableCell>
+                  <GainCell gain={gain} realized={realized} held={r.held} empty={r.held === 0 && realized == null} />
                   {us ? <TableCell>{r.held > 0 && r.longTermDate ? fmtDate(r.longTermDate) : "–"}</TableCell> : null}
                   <TableCell>
                     <LotStatus row={r} sync={sync} />
@@ -228,92 +221,6 @@ function AwardList({ awards, upcoming, open }: { awards: readonly Award[]; upcom
             })}
           </TableBody>
         </Table>
-      </CardContent>
-    </Card>
-  );
-}
-
-const RANGE_ITEMS = CHART_RANGES.map((r) => ({ value: r, label: r, "aria-label": r === "All" ? "All time" : `Next ${r}` }));
-const MODE_ITEMS: { value: Mode; label: string }[] = [
-  { value: "shares", label: "Shares" },
-  { value: "value", label: "Market value" },
-];
-
-const dayNumber = (iso: string) => Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10))) / 86_400_000;
-const shortDate = (n: number) => {
-  const d = new Date(n * 86_400_000);
-  return fmtDate(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`);
-};
-const axisDate = (n: number) => {
-  const d = new Date(n * 86_400_000);
-  return fmtMonthShort(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`);
-};
-
-export function FutureVesting({ rows, today, excluded, hidden, leave }: { rows: readonly UnvestedRow[]; today: string; excluded: number; hidden: readonly UnvestedRow[]; leave: string | null }) {
-  const [mode, setMode] = useState<Mode>("shares");
-  const [range, setRange] = useState<ChartRange>("All");
-  const series = useMemo(() => cumulativeSeries(hidden.length ? [...rows, ...hidden] : rows, range, today).map((p) => ({ ...p, t: dayNumber(p.date) })), [rows, hidden, range, today]);
-  // Full schedule is drawn; vests after the leave date (not counted in the total) sit in a shaded region.
-  const shadeFrom = leave && excluded > 0 && series.length > 0 && dayNumber(leave) < series[series.length - 1]!.t ? Math.max(dayNumber(leave), series[0]!.t) : null;
-  const totalShares = rows.reduce((a, r) => a + r.shares, 0);
-  const totalValue = rows.some((r) => r.value == null) ? null : rows.reduce((a, r) => a + (r.value ?? 0), 0);
-  const fmtY = (n: number) => (mode === "value" ? fmtCurrency0(n) : fmtShares(n));
-
-  return (
-    <Card>
-      <CardContent className="space-y-4 pt-6">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
-            <CardHeading kicker="Future vesting" title="Unvested total" />
-            <div className="text-2xl font-bold tabular-nums" aria-live="polite">
-              {mode === "value" ? fmtCurrency(totalValue) : `${fmtShares(totalShares)} shares`}
-            </div>
-            <div className="text-muted-foreground text-xs">
-              {mode === "value" ? `${fmtShares(totalShares)} shares` : fmtCurrency(totalValue)}
-              {excluded > 0 ? ` · excludes ${excluded} vest${excluded === 1 ? "" : "s"} after leave date${leave ? ` (${fmtDate(leave)})` : ""}` : ""}
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <AnimatedToggleGroup<Mode> variant="default" size="sm" rounded="full" className="bg-muted/60 p-1" items={MODE_ITEMS} value={mode} onValueChange={setMode} aria-label="Chart measure" />
-            <AnimatedToggleGroup<ChartRange> variant="default" size="sm" rounded="full" className="bg-muted/60 p-1" items={RANGE_ITEMS} value={range} onValueChange={setRange} aria-label="Chart range" />
-          </div>
-        </div>
-        {rows.length === 0 && hidden.length === 0 ? (
-          <Notice>No unvested awards to chart.</Notice>
-        ) : (
-          <div className="h-64 w-full" role="img" aria-label={`Cumulative unvested ${mode === "value" ? "market value" : "shares"} over the selected range`}>
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={series} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
-                <defs>
-                  <linearGradient id="equity-unvested-fill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="var(--chart-1)" stopOpacity={0.3} />
-                    <stop offset="95%" stopColor="var(--chart-1)" stopOpacity={0.02} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="var(--border)" />
-                <XAxis dataKey="t" type="number" scale="time" domain={["dataMin", "dataMax"]} tickFormatter={axisDate} tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} minTickGap={40} />
-                <YAxis tickFormatter={fmtY} tick={valuesHidden() ? false : { fontSize: 11, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} width={64} />
-                <Tooltip
-                  cursor={{ stroke: "var(--border)" }}
-                  content={({ active, payload }) => {
-                    const p = active ? (payload?.[0]?.payload as (typeof series)[number] | undefined) : undefined;
-                    if (!p) return null;
-                    return (
-                      <div className="bg-popover text-popover-foreground rounded-md border p-2 text-xs shadow-md">
-                        <div className="font-medium">{shortDate(p.t)}</div>
-                        <div className="tabular-nums">{fmtShares(p.shares)} shares</div>
-                        <div className="tabular-nums">{fmtCurrency(p.value)}</div>
-                      </div>
-                    );
-                  }}
-                />
-                {shadeFrom != null ? <ReferenceArea x1={shadeFrom} x2={series[series.length - 1]!.t} fill="var(--warning)" fillOpacity={0.18} stroke="none" ifOverflow="hidden" /> : null}
-                {shadeFrom != null ? <ReferenceLine x={shadeFrom} stroke="var(--warning)" strokeWidth={3} ifOverflow="hidden" label={{ value: "Leave date", position: "insideTopLeft", fill: "var(--warning)", fontSize: 12 }} /> : null}
-                <Area type="stepAfter" dataKey={mode} stroke="var(--chart-1)" strokeWidth={2} fill="url(#equity-unvested-fill)" isAnimationActive={false} />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-        )}
       </CardContent>
     </Card>
   );

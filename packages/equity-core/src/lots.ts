@@ -3,10 +3,10 @@
  * Wealthfolio activities, and how sales are allocated to them. Pure; no SDK types. The addon adapter
  * maps `ActivityPlanRow` to the host's ActivityImport and host activities to `AccountActivity`.
  */
-import { addDays, addYears, daysBetween, type ISODate } from "./dates.js";
-import { esppIncomeSplit, esppQualifyingDate, type EsppLot } from "./espp.js";
-import { roundMoney, type Award, type EsppOffering, type SaleEvent, type TaxRules } from "./model.js";
-import { rsuRealizedGain } from "./rsu.js";
+import { addDays, addYears, compareStrings, daysBetween, type ISODate } from "./dates.js";
+import { esppIncomeSplit, esppLotOf, esppQualifyingDate, type EsppLot } from "./espp.js";
+import { awardLabel, roundMoney, roundQty, type Award, type EsppOffering, type SaleEvent, type TaxRules } from "./model.js";
+import { rsuRealizedGain, vestFmv, vestShares, vestSharesWithheld } from "./rsu.js";
 
 export type LotType = "rsu" | "espp";
 
@@ -34,7 +34,13 @@ export interface Lot {
 }
 
 export const lotKey = (type: LotType, sourceId: string): string => `${type}:${sourceId}`;
-const saleLotKey = (s: Pick<SaleEvent, "sourceType" | "sourceId">) => lotKey(s.sourceType, s.sourceId);
+/** Key of the lot a sale draws from. */
+export const saleLotKey = (s: Pick<SaleEvent, "sourceType" | "sourceId">): string => lotKey(s.sourceType, s.sourceId);
+/** A lot key split back into its type and vest or purchase id. */
+export function parseLotKey(key: string): { type: LotType; sourceId: string } {
+  const i = key.indexOf(":");
+  return { type: key.slice(0, i) as LotType, sourceId: key.slice(i + 1) };
+}
 const EPS = 1e-6;
 
 /** Lots from confirmed vests and purchases, oldest first. Forecast, awaiting and skipped items are not lots. */
@@ -44,7 +50,8 @@ export function lotsFromData(awards: readonly Award[], offerings: readonly EsppO
     for (const v of a.vests) {
       if (v.status !== "confirmed") continue;
       // Sell to cover delivers every share; the sale for the tax comes out as a derived sale (coverSales).
-      const shares = (v.actualShares ?? v.shares) - (v.sellToCover ? 0 : (v.actualSharesWithheld ?? v.estSharesWithheld));
+      const withheld = vestSharesWithheld(v);
+      const shares = vestShares(v) - (v.sellToCover ? 0 : withheld);
       if (!(shares > 0)) continue;
       lots.push({
         key: lotKey("rsu", v.id),
@@ -54,12 +61,10 @@ export function lotsFromData(awards: readonly Award[], offerings: readonly EsppO
         symbol: a.symbol,
         acquired: v.vestDate,
         shares,
-        cost: v.actualFmv ?? v.estFmv,
+        cost: vestFmv(v),
         activityIds: v.activityIds,
         notTracked: v.notTracked === true,
-        ...(v.sellToCover && (v.actualSharesWithheld ?? v.estSharesWithheld) > 0
-          ? { cover: { shares: v.actualSharesWithheld ?? v.estSharesWithheld, price: v.sellToCover.price ?? v.actualFmv ?? v.estFmv } }
-          : {}),
+        ...(v.sellToCover && withheld > 0 ? { cover: { shares: withheld, price: v.sellToCover.price ?? vestFmv(v) } } : {}),
       });
     }
   }
@@ -77,19 +82,18 @@ export function lotsFromData(awards: readonly Award[], offerings: readonly EsppO
         cost: p.price,
         activityIds: p.activityIds ?? [],
         notTracked: p.notTracked === true,
-        espp: {
-          offeringDate: o.offeringDate,
-          offeringFmv: o.offeringFmv,
-          discountPct: o.discountPct,
-          purchaseDate: p.purchaseDate,
-          purchaseFmv: p.purchaseFmv,
-          price: p.price,
-          shares: p.shares,
-        },
+        espp: esppLotOf(o, p),
       });
     }
   }
-  return lots.sort((x, y) => (x.acquired < y.acquired ? -1 : x.acquired > y.acquired ? 1 : x.key < y.key ? -1 : 1));
+  return lots.sort((x, y) => compareStrings(x.acquired, y.acquired) || compareStrings(x.key, y.key));
+}
+
+/** Sales per lot key, oldest first. */
+export function salesByLot(sales: readonly SaleEvent[]): Map<string, SaleEvent[]> {
+  const m = new Map<string, SaleEvent[]>();
+  for (const s of [...sales].sort((a, b) => compareStrings(a.sellDate, b.sellDate))) m.set(saleLotKey(s), [...(m.get(saleLotKey(s)) ?? []), s]);
+  return m;
 }
 
 /** Shares sold per lot key, from stored sales. */
@@ -151,7 +155,7 @@ export function deliveryGroups(lots: readonly Lot[]): DeliveryGroup[] {
         ? `espp:${g.lots[0]!.sourceId}`
         : `vest:${g.symbol}:${g.date}:${shortHash(g.lots.map((l) => l.sourceId).sort().join(","))}`;
   }
-  return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1));
+  return out.sort((a, b) => compareStrings(a.date, b.date) || compareStrings(a.id, b.id));
 }
 
 /** Lots not yet in Wealthfolio (no activity id, not marked not tracked), grouped into deliveries. */
@@ -169,14 +173,29 @@ export function setNotTracked(
   keys: readonly string[],
   on: boolean,
 ): { awards: Award[]; offerings: EsppOffering[] } {
-  const ks = new Set(keys);
-  const flag = <T extends { notTracked?: true }>(x: T): T => {
+  return updateLotSources(awards, offerings, keys, (x) => {
     const { notTracked: _drop, ...rest } = x;
-    return (on ? { ...rest, notTracked: true } : rest) as T;
-  };
+    return (on ? { ...rest, notTracked: true } : rest) as typeof x;
+  });
+}
+
+/** The fields vests and purchases share, which lot changes touch. */
+interface LotSource {
+  activityIds?: readonly string[];
+  notTracked?: true;
+}
+
+/** Applies `fn` to the vests and purchases behind `keys` (lot keys). Returns new arrays; inputs are untouched. */
+function updateLotSources(
+  awards: readonly Award[],
+  offerings: readonly EsppOffering[],
+  keys: readonly string[],
+  fn: <T extends LotSource>(x: T) => T,
+): { awards: Award[]; offerings: EsppOffering[] } {
+  const ks = new Set(keys);
   return {
-    awards: awards.map((a) => ({ ...a, vests: a.vests.map((v) => (ks.has(lotKey("rsu", v.id)) ? flag(v) : v)) })),
-    offerings: offerings.map((o) => ({ ...o, purchases: o.purchases.map((p) => (ks.has(lotKey("espp", p.id)) ? flag(p) : p)) })),
+    awards: awards.map((a) => ({ ...a, vests: a.vests.map((v) => (ks.has(lotKey("rsu", v.id)) ? fn(v) : v)) })),
+    offerings: offerings.map((o) => ({ ...o, purchases: o.purchases.map((p) => (ks.has(lotKey("espp", p.id)) ? fn(p) : p)) })),
   };
 }
 
@@ -246,7 +265,7 @@ export function sellPlan(
   r: { date: ISODate; shares: number; price: number; fee: number; nonce: string },
 ): ActivityPlanRow | string {
   if (!(r.shares > 0)) return "Shares must be more than zero";
-  if (r.shares > held + EPS) return `Only ${Math.round(held * 1e6) / 1e6} shares of this lot are held`;
+  if (r.shares > held + EPS) return `Only ${roundQty(held)} shares of this lot are held`;
   if (r.date < lot.acquired) return `The date is before the lot was acquired (${lot.acquired})`;
   if (!(r.price > 0)) return "Price must be more than zero";
   if (!(r.fee >= 0)) return "Fee must be zero or more";
@@ -274,15 +293,7 @@ export function detachActivity(
   lotKeys: readonly string[],
   activityId: string,
 ): { awards: Award[]; offerings: EsppOffering[] } {
-  const keys = new Set(lotKeys);
-  const drop = (ids: readonly string[] | undefined) => (ids ?? []).filter((x) => x !== activityId);
-  return {
-    awards: awards.map((a) => ({ ...a, vests: a.vests.map((v) => (keys.has(lotKey("rsu", v.id)) ? { ...v, activityIds: drop(v.activityIds) } : v)) })),
-    offerings: offerings.map((o) => ({
-      ...o,
-      purchases: o.purchases.map((p) => (keys.has(lotKey("espp", p.id)) ? { ...p, activityIds: drop(p.activityIds) } : p)),
-    })),
-  };
+  return updateLotSources(awards, offerings, lotKeys, (x) => ({ ...x, activityIds: (x.activityIds ?? []).filter((id) => id !== activityId) }));
 }
 
 /** Records `activityId` on the vests and purchases behind `lotKeys`. Returns new arrays; inputs are untouched. */
@@ -292,18 +303,10 @@ export function attachActivity(
   lotKeys: readonly string[],
   activityId: string,
 ): { awards: Award[]; offerings: EsppOffering[] } {
-  const keys = new Set(lotKeys);
-  const add = (ids: readonly string[] | undefined) => (ids?.includes(activityId) ? [...ids] : [...(ids ?? []), activityId]);
-  return {
-    awards: awards.map((a) => ({
-      ...a,
-      vests: a.vests.map((v) => (keys.has(lotKey("rsu", v.id)) ? { ...v, activityIds: add(v.activityIds) } : v)),
-    })),
-    offerings: offerings.map((o) => ({
-      ...o,
-      purchases: o.purchases.map((p) => (keys.has(lotKey("espp", p.id)) ? { ...p, activityIds: add(p.activityIds) } : p)),
-    })),
-  };
+  return updateLotSources(awards, offerings, lotKeys, (x) => {
+    const ids = x.activityIds ?? [];
+    return { ...x, activityIds: ids.includes(activityId) ? [...ids] : [...ids, activityId] };
+  });
 }
 
 // ------------------------------------------------------------- account activities (host rows, normalized)
@@ -364,7 +367,7 @@ export function linkCandidates(
     else out.push({ activity: a, dayOffset, quantityMatch: a.quantity < group.shares ? "partial" : "other", lotKeys: all });
   }
   const rank = { exact: 0, partial: 1, other: 2 } as const;
-  return out.sort((x, y) => rank[x.quantityMatch] - rank[y.quantityMatch] || Math.abs(x.dayOffset) - Math.abs(y.dayOffset) || (x.activity.id < y.activity.id ? -1 : 1));
+  return out.sort((x, y) => rank[x.quantityMatch] - rank[y.quantityMatch] || Math.abs(x.dayOffset) - Math.abs(y.dayOffset) || compareStrings(x.activity.id, y.activity.id));
 }
 
 /** Every activity id already recorded on a lot. */
@@ -541,7 +544,7 @@ export function allocateFromNote(sale: AccountActivity, lots: readonly Lot[], he
   if (tokens.length > 1 && tokens.some((t) => t.shares === undefined))
     return { ok: false, reason: "With more than one lot, each lot needs =shares" };
   const k = sale.noteScale ?? 1;
-  const wanted = tokens.map((t) => ({ ...t, shares: t.shares !== undefined ? Math.round(t.shares * k * 1e6) / 1e6 : sale.quantity }));
+  const wanted = tokens.map((t) => ({ ...t, shares: t.shares !== undefined ? roundQty(t.shares * k) : sale.quantity }));
   const total = wanted.reduce((a, t) => a + t.shares, 0);
   if (Math.abs(total - sale.quantity) > EPS) return { ok: false, reason: `Lot note covers ${total} shares; the sale has ${sale.quantity}` };
 
@@ -556,7 +559,7 @@ export function allocateFromNote(sale: AccountActivity, lots: readonly Lot[], he
     // ESPP purchases from different offerings differ in qualifying date and ordinary income even at one price.
     if (t.type === "espp" && new Set(cands.map((l) => l.parentId)).size > 1) return { ok: false, reason: `${label} matches purchases from more than one offering; pick by hand` };
     let need = t.shares;
-    for (const l of [...cands].sort((x, y) => (left.get(y.key) ?? 0) - (left.get(x.key) ?? 0) || (x.key < y.key ? -1 : 1))) {
+    for (const l of [...cands].sort((x, y) => (left.get(y.key) ?? 0) - (left.get(x.key) ?? 0) || compareStrings(x.key, y.key))) {
       const take = Math.min(need, left.get(l.key) ?? 0);
       if (take <= EPS) continue;
       allocations.push({ lotKey: l.key, shares: take });
@@ -596,7 +599,7 @@ export function checkAllocation(sale: AccountActivity, allocations: readonly All
 /** Stored sale records for an allocation. Ids are stable per (activity, lot), so saving twice replaces. */
 export function applyAllocation(sale: AccountActivity, allocations: readonly Allocation[]): SaleEvent[] {
   return allocations.map((a) => {
-    const [type, sourceId] = [a.lotKey.slice(0, a.lotKey.indexOf(":")) as LotType, a.lotKey.slice(a.lotKey.indexOf(":") + 1)];
+    const { type, sourceId } = parseLotKey(a.lotKey);
     const moved = sale.type === "TRANSFER_OUT";
     return {
       id: `s-${shortHash(sale.id)}-${shortHash(a.lotKey)}`,
@@ -647,14 +650,14 @@ export function mapSales(lots: readonly Lot[], existing: readonly SaleEvent[], a
   const linked: SaleEvent[] = [];
   const covers: CoverLink[] = [];
   const needsMapping: SaleMapping["needsMapping"] = [];
-  const sells = activities.filter((a) => (a.type === "SELL" || a.type === "TRANSFER_OUT") && symbols.has(a.symbol) && !done.has(a.id)).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1));
+  const sells = activities.filter((a) => (a.type === "SELL" || a.type === "TRANSFER_OUT") && symbols.has(a.symbol) && !done.has(a.id)).sort((a, b) => compareStrings(a.date, b.date) || compareStrings(a.id, b.id));
   // A sell-to-cover sale already counts against held; its SELL is linked to the vest, not mapped again.
   // Match: a SELL of exactly the withheld shares within the window of the vest date, one to one.
   const bySymbol = new Map(lots.map((l) => [l.key, l.symbol]));
   const openCovers = existing.filter((s) => s.cover && !s.activityId);
   const coverOf = (a: AccountActivity) => {
     if (a.type !== "SELL") return [];
-    return openCovers.filter((c) => bySymbol.get(`rsu:${c.sourceId}`) === a.symbol && Math.abs(c.shares - a.quantity) < EPS && Math.abs(daysBetween(c.sellDate, a.date)) <= coverWindowDays);
+    return openCovers.filter((c) => bySymbol.get(saleLotKey(c)) === a.symbol && Math.abs(c.shares - a.quantity) < EPS && Math.abs(daysBetween(c.sellDate, a.date)) <= coverWindowDays);
   };
   const usedCover = new Set<string>();
   const coverCount = new Map<string, number>();
@@ -694,7 +697,7 @@ export function coverSales(awards: readonly Award[]): SaleEvent[] {
   for (const a of awards)
     for (const v of a.vests) {
       if (v.status !== "confirmed" || !v.sellToCover) continue;
-      const shares = v.actualSharesWithheld ?? v.estSharesWithheld;
+      const shares = vestSharesWithheld(v);
       if (!(shares > 0)) continue;
       out.push({
         id: `s-c-${v.id}`,
@@ -702,7 +705,7 @@ export function coverSales(awards: readonly Award[]): SaleEvent[] {
         sourceId: v.id,
         sellDate: v.vestDate,
         shares,
-        sellPrice: v.sellToCover.price ?? v.actualFmv ?? v.estFmv,
+        sellPrice: v.sellToCover.price ?? vestFmv(v),
         ...(v.sellToCover.activityId ? { activityId: v.sellToCover.activityId } : {}),
         cover: true,
       });
@@ -772,6 +775,9 @@ export interface LotRow {
   daysToNextMilestone: number | null;
 }
 
+/** A lot with no shares left here: all sold or moved out. */
+export const isGone = (r: Pick<LotRow, "holding">): boolean => r.holding === "sold" || r.holding === "moved";
+
 /** First day a sale is long-term (more than one year after acquisition). */
 export const longTermFrom = (acquired: ISODate): ISODate => addDays(addYears(acquired, 1), 1);
 
@@ -783,8 +789,7 @@ export function lotSummary(
   rules: TaxRules = "us",
 ): LotRow[] {
   const us = rules === "us";
-  const byLot = new Map<string, SaleEvent[]>();
-  for (const s of sales) byLot.set(saleLotKey(s), [...(byLot.get(saleLotKey(s)) ?? []), s]);
+  const byLot = salesByLot(sales);
   return lots.map((lot) => {
     const ls = byLot.get(lot.key) ?? [];
     const sold = ls.reduce((a, s) => a + s.shares, 0);
@@ -813,7 +818,7 @@ export function lotSummary(
       soldBeforeTracking: ls.reduce((a, s) => a + (s.beforeTracking ? s.shares : 0), 0),
       moved,
       held,
-      oversold: sold - lot.shares > EPS ? Math.round((sold - lot.shares) * 1e6) / 1e6 : 0,
+      oversold: sold - lot.shares > EPS ? roundQty(sold - lot.shares) : 0,
       heldCost,
       heldValue,
       unrealizedGain: heldValue == null ? null : roundMoney(heldValue - heldCost),
@@ -875,7 +880,7 @@ interface Acquisition {
 function acquisitions(data: { awards: readonly Award[]; offerings: readonly EsppOffering[] }, leaveDate?: ISODate | null): Acquisition[] {
   const buys: Acquisition[] = [];
   for (const a of data.awards) {
-    const source = `award ${a.awardNumber?.trim() || a.id}`;
+    const source = `award ${awardLabel(a)}`;
     for (const v of a.vests)
       if (v.status !== "skipped") buys.push({ symbol: a.symbol, key: lotKey("rsu", v.id), date: v.vestDate, by: "vest", source, expected: v.status !== "confirmed" });
   }
@@ -902,7 +907,7 @@ export function washWindows(data: { awards: readonly Award[]; offerings: readonl
   if (rules !== "us") return [];
   const ranges = acquisitions(data, leaveDate)
     .map((b) => ({ symbol: b.symbol, from: addDays(b.date, -WASH_SALE_DAYS), to: addDays(b.date, WASH_SALE_DAYS) }))
-    .sort((a, b) => (a.symbol !== b.symbol ? (a.symbol < b.symbol ? -1 : 1) : a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
+    .sort((a, b) => compareStrings(a.symbol, b.symbol) || compareStrings(a.from, b.from));
   const out: WashWindow[] = [];
   for (const r of ranges) {
     const last = out[out.length - 1];

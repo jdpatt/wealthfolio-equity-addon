@@ -2,6 +2,7 @@
 import type { EquityRepository, ISODate } from "equity-core";
 import type { ActivitiesApi, HostAccount } from "./activities";
 import { fetchRawPrices, resolveAll, type PriceDeps, type PriceMap, type RawSymbolData } from "./prices";
+import { describeError } from "./viewModel";
 
 export type AccountOption = HostAccount;
 
@@ -83,12 +84,12 @@ export async function collectSymbols(repo: EquityRepository): Promise<{ symbols:
   return { symbols: [...set], manual: settings.manualPrices, tickers: settings.tickers ?? {} };
 }
 
-/** Re-reads stored symbols and refreshes quotes (used by the market-sync listener). Never throws. */
+/** Re-reads stored symbols and refreshes quotes. Never throws. */
 export async function refreshPricesFromRepo(repo: EquityRepository, prices: PriceService, log: (m: string) => void): Promise<void> {
   try {
     const { symbols, manual, tickers } = await collectSymbols(repo);
     await prices.refresh(symbols, manual, tickers);
   } catch (e) {
-    log(`price refresh failed: ${e instanceof Error ? e.message : String(e)}`);
+    log(`price refresh failed: ${describeError(e)}`);
   }
 }

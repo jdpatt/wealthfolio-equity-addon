@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@wealthfolio/ui";
-import { esppQualifyingDate, isIsoDate, type EsppOffering, type ISODate, type VestStatus } from "equity-core";
+import { Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@wealthfolio/ui";
+import { compareStrings, esppQualifyingDate, isIsoDate, type EsppOffering, type ISODate, type VestStatus } from "equity-core";
 import { fmtDate, shown } from "../format";
-import { computePurchasePrice, describeError, expectedPurchases, emptyEsppForm, formToOffering, newId, numText, offeringToForm, type EsppForm } from "../viewModel";
-import { ErrorList, Field, SelectField, SwitchField, submitOnEnter } from "./parts";
+import { computePurchasePrice, expectedPurchases, emptyEsppForm, formToOffering, newId, numText, offeringToForm, type EsppForm } from "../viewModel";
+import { ErrorList, Field, SelectField, SwitchField, submitOnEnter, FormFooter, useSave } from "./parts";
 
 const STATUS_OPTIONS: readonly { value: VestStatus; label: string }[] = [
   { value: "forecast", label: "Expected (not yet purchased)" },
@@ -27,27 +27,22 @@ function EsppFormBody({ offering, defaultLookback, usRules, today, onClose, onSa
   const [note, setNote] = useState("");
   const generate = () => {
     const rows = expectedPurchases(form, { lengthMonths: Number(length), everyMonths: Number(every), today });
-    setForm((f) => ({ ...f, purchases: [...f.purchases, ...rows].sort((a, b) => (a.purchaseDate < b.purchaseDate ? -1 : a.purchaseDate > b.purchaseDate ? 1 : 0)) }));
+    setForm((f) => ({ ...f, purchases: [...f.purchases, ...rows].sort((a, b) => compareStrings(a.purchaseDate, b.purchaseDate)) }));
     setNote(rows.length ? `Added ${rows.length} expected purchase${rows.length === 1 ? "" : "s"}. Check shares and FMV.` : "Nothing to add: set an offering date, and the period must fit the length.");
   };
-  const [errors, setErrors] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
+  const { errors, setErrors, busy, run } = useSave();
   const patch = (x: Partial<EsppForm>) => setForm((f) => ({ ...f, ...x }));
   const setRow = (i: number, x: Partial<EsppForm["purchases"][number]>) => setForm((f) => ({ ...f, purchases: f.purchases.map((r, j) => (j === i ? { ...r, ...x } : r)) }));
 
   const submit = async () => {
     const r = formToOffering(form, offering);
     setErrors(r.errors);
-    if (!r.value) return;
-    setBusy(true);
-    try {
-      await onSave(r.value);
+    const value = r.value;
+    if (!value) return;
+    await run(async () => {
+      await onSave(value);
       onClose();
-    } catch (e) {
-      setErrors([describeError(e)]);
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   return (
@@ -122,14 +117,7 @@ function EsppFormBody({ offering, defaultLookback, usRules, today, onClose, onSa
       </section>
 
       <ErrorList errors={errors} />
-      <DialogFooter>
-        <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
-          Cancel
-        </Button>
-        <Button type="button" onClick={() => { void submit(); }} disabled={busy}>
-          Save offering
-        </Button>
-      </DialogFooter>
+      <FormFooter busy={busy} onCancel={onClose} onSave={() => void submit()} saveLabel="Save offering" />
     </div>
   );
 }

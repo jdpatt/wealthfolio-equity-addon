@@ -1,29 +1,26 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Badge, Card, CardContent, Icons, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@wealthfolio/ui";
-import type { EsppOffering } from "equity-core";
+import { isGone, lotKey, type EsppOffering } from "equity-core";
 import { fmtCurrency, fmtDate, fmtPrice, fmtShares } from "../format";
 import { esppRows } from "../viewModel";
 import { ActionsMenu, type MenuAction } from "./menus";
-import { gainClass, lotGain, LotStatus } from "./sync";
-import { CardHeading, HideSoldToggle, isGone } from "./parts";
+import { GainCell, lotGain, LotStatus } from "./lotStatus";
+import { CardHeading, useHideSold } from "./parts";
 import type { Openers, TabProps } from "./types";
 
 /** Columns of the purchases table; the qualifying date column is shown under US tax rules only. */
 const columnCount = (us: boolean) => (us ? 13 : 12);
 
 export function EsppTab({ data, pricing, open, sync }: TabProps) {
-  const { rows } = useMemo(() => esppRows(data.offerings, pricing), [data.offerings, pricing]);
+  const rows = useMemo(() => esppRows(data.offerings, pricing), [data.offerings, pricing]);
   const us = data.settings.taxRules === "us";
   const columns = columnCount(us);
   // Offerings with nothing to list (no purchases yet, or all skipped/after leave date) still get a row,
   // so a freshly saved offering never vanishes and stays editable.
-  const [hideSold, setHideSold] = useState(true);
-  const gone = (r: (typeof rows)[number]) => {
-    const lot = sync.view.rowByKey.get(`espp:${r.purchase.id}`);
+  const { shown, toggle } = useHideSold(rows, (r) => {
+    const lot = sync.view.rowByKey.get(lotKey("espp", r.purchase.id));
     return lot != null && isGone(lot);
-  };
-  const soldCount = rows.filter(gone).length;
-  const shown = hideSold ? rows.filter((r) => !gone(r)) : rows;
+  });
   const bare = useMemo(() => data.offerings.filter((o) => !rows.some((r) => r.offering.id === o.id)), [data.offerings, rows]);
 
   if (data.offerings.length === 0) {
@@ -40,7 +37,7 @@ export function EsppTab({ data, pricing, open, sync }: TabProps) {
   return (
     <Card>
       <CardContent className="space-y-3 pt-6">
-        <CardHeading kicker="ESPP" title="Purchases" aside={soldCount > 0 ? <HideSoldToggle checked={hideSold} onChange={setHideSold} count={soldCount} /> : null} />
+        <CardHeading kicker="ESPP" title="Purchases" aside={toggle} />
         <p className="text-muted-foreground text-xs">
           Prices are per share. Subscription price is the price on the offering date; purchase FMV is the price on the purchase date; purchase price is what you
           paid after the discount (with lookback, off the lower of the two). Amount paid is purchase price × shares. Current value is for the shares still held; gain adds
@@ -68,7 +65,7 @@ export function EsppTab({ data, pricing, open, sync }: TabProps) {
           </TableHeader>
           <TableBody>
             {shown.map((r) => {
-              const lot = sync.view.rowByKey.get(`espp:${r.purchase.id}`);
+              const lot = sync.view.rowByKey.get(lotKey("espp", r.purchase.id));
               const g = lot ? lotGain(lot) : null;
               const value = lot ? (lot.held > 0 ? lot.heldValue : null) : r.currentValue;
               const gain = g ? g.gain : r.gain;
@@ -92,10 +89,7 @@ export function EsppTab({ data, pricing, open, sync }: TabProps) {
                 </TableCell>
                 <TableCell className="text-end tabular-nums">{fmtCurrency(r.purchase.totalPaid)}</TableCell>
                 <TableCell className="text-end tabular-nums">{lot && lot.held === 0 ? "–" : fmtCurrency(value)}</TableCell>
-                <TableCell className={`text-end tabular-nums ${gainClass(gain)}`}>
-                  {fmtCurrency(gain)}
-                  {g?.realized != null && lot!.held > 0 ? <div className="text-muted-foreground text-xs">realized {fmtCurrency(g.realized)}</div> : null}
-                </TableCell>
+                <GainCell gain={gain} realized={g?.realized} held={lot?.held ?? 0} />
                 {us ? <TableCell>{r.qualifyingDate ? fmtDate(r.qualifyingDate) : "–"}</TableCell> : null}
                 <TableCell>
                   <div className="flex flex-col items-start gap-1">

@@ -4,7 +4,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.0.0] - Unreleased
 
-First stable release. Needs Wealthfolio 3.13.0 or later. Data saved by 0.9.0 is read as is (schema 3).
+First stable release. Needs Wealthfolio 3.13.0 or later.
 
 ### Features
 - **Overview**: owned and unvested shares, next vest, coming up, vest income by year, the value of your owned shares over time with vests, purchases and sales marked, a future-vesting chart and a timeline with possible wash sale windows.

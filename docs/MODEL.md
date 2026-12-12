@@ -162,12 +162,12 @@ Tax rules `us` only.
 - Size cap: 250,000 bytes for the whole serialized row `{addon_id, key, value}`, measured in UTF-8. Over it, saving throws `ValueTooLargeError` and nothing is written. Sales split into chunks to stay under it.
 - Write order: records, then index. Delete order: index, then record. A crash leaves an unindexed record at worst.
 - Repair index: keeps listed ids whose record exists, drops dangling ones, re-adopts named candidates, and re-counts sale chunks.
-- Data schema is 3. Data and imports of any other schema are refused.
+- Data schema is 3. Stored data and imports of any other schema are refused; only a replace import can overwrite stored data of an older schema.
 
 ## Export, import and tax snapshot
 
 - Export is one JSON bundle: format `equity-core-export`, schema version, index, settings, awards, offerings, sales.
-- Import checks format, schema version and the size cap before writing. Replace removes records not in the bundle; merge keeps them. Settings are normalised: defaults filled in, unknown keys dropped.
+- Import checks format, schema version and the size cap before writing. Replace removes records not in the bundle, also when the stored data is of an older schema (only its ids are read); merge keeps them and needs stored data of the current schema. Settings are normalised: defaults filled in, unknown keys dropped.
 - Tax snapshot (`buildTaxSnapshot`): a read-only JSON for one year. Kind `equity-tax-snapshot`, version 2, `asOf`, `year`, `taxRules`, `withholdingLabels` (the three bucket names), `vests`, `excludedAfterLeave`, `esppSales`, `esppUnmatched`.
   - Each vest: id (`<award id>:<vest id>`), symbol, currency (null when unknown), date, status (`actual`, `unconfirmed` past but not recorded, `forecast`), gross shares, fmv, income, withholding percents, and for `actual` only the tax withheld by bucket (`incomeTax`, `regionalTax`, `social`).
   - Unrecorded vests are priced like the vest price above (null when none) and use the award's split in effect; those after the leave date are left out and counted. Skipped vests are left out.

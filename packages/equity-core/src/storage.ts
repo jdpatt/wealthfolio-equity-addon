@@ -491,7 +491,7 @@ export class EquityRepository {
       return { year: Number(y), chunks: this.packSales(Number(y), list) }; // also enforces the cap up front
     });
 
-    const old = await this.getIndexLenient();
+    const old = await this.getIndexLenient(mode === "replace");
     for (const a of awards) await this.putJson(Keys.award(a.id), a);
     for (const o of offerings) await this.putJson(Keys.espp(o.id), o);
     for (const p of chunkPlans) {
@@ -522,11 +522,21 @@ export class EquityRepository {
     }
   }
 
-  private async getIndexLenient(): Promise<EquityIndex> {
+  /**
+   * The stored index, or an empty one when it is corrupt. With `replacingOlder`, an index of an older schema
+   * is read only for the ids and chunk counts that a replace import deletes; its records are never read.
+   */
+  private async getIndexLenient(replacingOlder = false): Promise<EquityIndex> {
     try {
       return await this.getIndex();
     } catch (e) {
       if (e instanceof StorageCorruptionError) return emptyIndex();
+      if (replacingOlder && e instanceof UnsupportedSchemaError && typeof e.found === "number" && e.found < CURRENT_SCHEMA_VERSION) {
+        const raw = (await this.getJson<Partial<EquityIndex>>(Keys.index)) ?? {};
+        const ids = (x: unknown) => (Array.isArray(x) ? x.filter((id): id is string => typeof id === "string") : []);
+        const chunks = raw.saleChunks && typeof raw.saleChunks === "object" ? raw.saleChunks : {};
+        return { ...emptyIndex(), awardIds: ids(raw.awardIds), offeringIds: ids(raw.offeringIds), saleChunks: Object.fromEntries(Object.entries(chunks).filter(([, n]) => Number.isInteger(n))) };
+      }
       throw e;
     }
   }

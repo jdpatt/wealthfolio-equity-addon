@@ -55,6 +55,16 @@ describe("repository basics", () => {
     await expect(t.repo.importAll({ ...(await repoOf().repo.exportAll()), schemaVersion: 2 })).rejects.toBeInstanceOf(UnsupportedSchemaError);
     expect(t.kv.map.size).toBe(0);
   });
+  it("replaces data stored under an older schema, deleting its old records; merge still refuses", async () => {
+    const { kv, repo } = repoOf();
+    await kv.set(Keys.index, JSON.stringify({ schemaVersion: 1, awardIds: ["old"], offeringIds: ["olde"], saleChunks: { "2024": 2 }, modified: {} }));
+    for (const k of [Keys.award("old"), Keys.espp("olde"), Keys.sales(2024, 0), Keys.sales(2024, 1)]) await kv.set(k, "{}");
+    const bundle = await repoOf().repo.exportAll();
+    await expect(repo.importAll(bundle, { mode: "merge" })).rejects.toBeInstanceOf(UnsupportedSchemaError);
+    await repo.importAll(bundle, { mode: "replace" });
+    expect((await repo.getIndex()).schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+    for (const k of [Keys.award("old"), Keys.espp("olde"), Keys.sales(2024, 0), Keys.sales(2024, 1)]) expect(await kv.get(k)).toBeNull();
+  });
   it("keeps unknown tax rules and non-string labels out of settings", async () => {
     const { kv, repo } = repoOf();
     await kv.set(Keys.settings, JSON.stringify({ ...SETTINGS, taxRules: "uk", withholdingLabels: { incomeTax: "PAYE", social: 3 }, manualCurrencies: ["EUR"] }));

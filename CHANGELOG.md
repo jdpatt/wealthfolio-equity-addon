@@ -2,7 +2,7 @@
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [1.0.0] - Unreleased
+## [1.0.0] - [RSU and ESPP tracking for Wealthfolio](https://github.com/jdpatt/wealthfolio-equity/releases/tag/v1.0.0)
 
 First stable release. Needs Wealthfolio 3.13.0 or later.
 

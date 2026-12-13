@@ -62,6 +62,13 @@ Writes happen only when you click and confirm: Log adds a transfer in of shares 
 
 Unvested shares are valued at today's price; there is no price forecast. How every figure is worked out: [docs/MODEL.md](docs/MODEL.md).
 
+## Future Plans
+
+Once retirement goals allows dated and signed events, have this add-on manage and update vest events.  To do that, ideally upstream will need to support:
+
+- [Dated Income and Expenses](https://github.com/wealthfolio/wealthfolio/issues/2639)
+- Add-ons and MCP should be able to create/update/delete retirement "events". So it can forecast events and then when logged remove so the totals are right.
+
 ## Develop
 
 pnpm monorepo: `packages/equity-core` (calculations and storage, no SDK) and `packages/equity-addon` (the addon).

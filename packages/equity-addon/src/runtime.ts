@@ -48,6 +48,8 @@ export class PriceService {
   async refresh(symbols: readonly string[], manualPrices: Record<string, number>, tickers: Readonly<Record<string, readonly string[]>> = {}): Promise<PriceMap> {
     const raw = await fetchRawPrices(this.deps, symbols, tickers);
     if (this.disposed) return this.snapshot;
+    // A failed lookup keeps the symbol's last quotes until a later refresh (after Wealthfolio's update) reads them.
+    for (const [s, r] of Object.entries(raw)) if (r.lookupFailed && !r.quotes.length && this.raw[s]?.quotes.length) raw[s] = this.raw[s]!;
     this.raw = raw;
     return this.publish(manualPrices);
   }

@@ -36,7 +36,7 @@ async function props(): Promise<OverviewProps> {
   await runBoot(repo, TODAY);
   const [awards, offerings, settings] = [await repo.listAwards(), await repo.listOfferings(), await repo.getSettings()];
   const prices = resolveAll(
-    { ACME: { symbol: "ACME", assetId: null, quotes: [], status: "missing", lookupFailed: false, cachedAt: null, cachedQuotes: [], currency: null } },
+    { ACME: { symbol: "ACME", assetId: null, quotes: [], status: "missing", lookupFailed: false, currency: null } },
     settings.manualPrices,
   );
   const runtime = { repo, today: () => TODAY, bootError: null, prices: new PriceService({} as never), listAccounts: async () => [], activities: {} as never, addonId: "equity-comp", setAwaiting: () => {}, log: () => {}, navigate: async () => {}, holdings: async () => [], onPortfolioUpdated: () => () => {}, hideValues: { get: () => false, set: async () => {} } } as Runtime;

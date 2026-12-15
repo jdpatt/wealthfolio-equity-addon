@@ -49,8 +49,9 @@ Derived from `packages/equity-core/src` and `packages/equity-addon/src/viewModel
 
 - Ticker alias (`Settings.tickers`, symbol -> tickers, current first): a symbol is looked up in Wealthfolio under each of its tickers, then under itself. Holdings and activities under any of them count as the symbol; the addon writes under the first. With none set, the symbol is its own ticker.
 - Current price: the newest quote of a held instrument (holdings across all accounts, case-insensitive symbol match, ticker aliases first); else your manual price; else none.
-- If the quote lookup fails (for example during a recalculation), cached prices come before the manual price. If the symbol is cleanly not held, the manual price comes before cached prices.
-- The price cache (`eq:cache:prices`) is disposable and not indexed.
+- The asset last seen for each symbol is stored (`eq:assets`: asset id, currency, name; not indexed, not exported). Quotes are always read from Wealthfolio, never stored.
+- If holdings cannot be read (for example during a recalculation), quotes are read by the stored asset. If that also fails, the last quotes read stay in use until Wealthfolio finishes updating.
+- If the symbol is cleanly not held, the manual price comes before the stored asset's quotes.
 - No price: values show as missing, and sums that include that symbol are missing too. A sum is never understated.
 - Price for a vest: dated today or earlier, the last close before the vest date (the prior trading day), else the manual price; a future vest uses the current price.
 - Overview, the Awards chart and table, Next vest and Coming up value shares at the current price.
@@ -157,11 +158,11 @@ Tax rules `us` only.
 ## Storage
 
 - Vests and purchases carry `activityIds` (linked Wealthfolio activities) and optional `notTracked`. Sales carry `activityId`, the lot (`sourceType`, `sourceId`), shares and sell price, or `beforeTracking`.
-- Keys: `eq:index`, `eq:settings`, `eq:award:<id>`, `eq:espp:<id>`, `eq:sales:<year>` (further chunks `eq:sales:<year>:<n>`), `eq:cache:prices`.
-- Values are JSON text. The index lists award ids, offering ids, sale chunk counts and modified stamps. Ids match `[A-Za-z0-9_.-]`, up to 64 characters.
-- Size cap: 250,000 bytes for the whole serialized row `{addon_id, key, value}`, measured in UTF-8. Over it, saving throws `ValueTooLargeError` and nothing is written. Sales split into chunks to stay under it.
+- Keys: `eq:index`, `eq:settings`, `eq:award:<id>`, `eq:espp:<id>`, `eq:sales:<year>`, `eq:assets`.
+- Values are JSON text. The index lists award ids, offering ids, sale years and modified stamps. Ids match `[A-Za-z0-9_.-]`, up to 64 characters.
+- Size cap: 250,000 bytes for the whole serialized row `{addon_id, key, value}`, measured in UTF-8. Over it, saving throws `ValueTooLargeError` and nothing is written.
 - Write order: records, then index. Delete order: index, then record. A crash leaves an unindexed record at worst.
-- Repair index: keeps listed ids whose record exists, drops dangling ones, re-adopts named candidates, and re-counts sale chunks.
+- Repair index: keeps listed ids whose record exists, drops dangling ones, re-adopts named candidates, and re-checks sale years.
 - Data schema is 3. Stored data and imports of any other schema are refused; only a replace import can overwrite stored data of an older schema.
 
 ## Export, import and tax snapshot

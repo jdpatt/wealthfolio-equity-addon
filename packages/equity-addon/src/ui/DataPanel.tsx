@@ -72,7 +72,7 @@ export function DataPanel({ runtime, actions, taxSnapshot }: { runtime: Runtime;
       await actions.reload();
       setRepairMsg({
         kind: "success",
-        text: `Index rebuilt. Awards added ${r.addedAwards.length}, removed ${r.removedAwards.length}; offerings added ${r.addedOfferings.length}, removed ${r.removedOfferings.length}; sale years with data: ${Object.keys(r.saleChunks).join(", ") || "none"}.`,
+        text: `Index rebuilt. Awards added ${r.addedAwards.length}, removed ${r.removedAwards.length}; offerings added ${r.addedOfferings.length}, removed ${r.removedOfferings.length}; sale years with data: ${r.saleYears.join(", ") || "none"}.`,
       });
     } catch (e) {
       setRepairMsg({ kind: "error", text: describeError(e) });

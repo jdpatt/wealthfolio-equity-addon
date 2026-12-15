@@ -26,8 +26,8 @@ const sale = (i: number, date = "2026-03-01"): SaleEvent => ({ id: `sale-${Strin
 
 describe("keys", () => {
   it("accepts layout keys, rejects bad ones", () => {
-    for (const k of [Keys.index, Keys.settings, Keys.priceCache, Keys.award("a-1"), Keys.espp("o_2"), Keys.sales(2026), Keys.sales(2026, 3)]) expect(validateKey(k)).toBe(k);
-    expect(Keys.sales(2026, 3)).toBe("eq:sales:2026:3");
+    for (const k of [Keys.index, Keys.settings, Keys.assetRefs, Keys.award("a-1"), Keys.espp("o_2"), Keys.sales(2026)]) expect(validateKey(k)).toBe(k);
+    expect(Keys.sales(2026)).toBe("eq:sales:2026");
     for (const bad of ["", "has space", "slash/x", "x".repeat(129), "é"]) expect(() => validateKey(bad)).toThrow(InvalidKeyError);
     expect(() => Keys.award("a:b")).toThrow(EquityStorageError); // ':' not allowed in ids
     expect(() => Keys.award("x".repeat(100))).toThrow(EquityStorageError);
@@ -49,7 +49,7 @@ describe("repository basics", () => {
   });
   it("refuses older schemas on read and on import, without writing", async () => {
     const { kv, repo } = repoOf();
-    await kv.set(Keys.index, JSON.stringify({ schemaVersion: 2, awardIds: [], offeringIds: [], saleChunks: {}, modified: {} }));
+    await kv.set(Keys.index, JSON.stringify({ schemaVersion: 2, awardIds: [], offeringIds: [], saleYears: [], modified: {} }));
     await expect(repo.getIndex()).rejects.toBeInstanceOf(UnsupportedSchemaError);
     const t = repoOf();
     await expect(t.repo.importAll({ ...(await repoOf().repo.exportAll()), schemaVersion: 2 })).rejects.toBeInstanceOf(UnsupportedSchemaError);
@@ -58,12 +58,12 @@ describe("repository basics", () => {
   it("replaces data stored under an older schema, deleting its old records; merge still refuses", async () => {
     const { kv, repo } = repoOf();
     await kv.set(Keys.index, JSON.stringify({ schemaVersion: 1, awardIds: ["old"], offeringIds: ["olde"], saleChunks: { "2024": 2 }, modified: {} }));
-    for (const k of [Keys.award("old"), Keys.espp("olde"), Keys.sales(2024, 0), Keys.sales(2024, 1)]) await kv.set(k, "{}");
+    for (const k of [Keys.award("old"), Keys.espp("olde"), Keys.sales(2024)]) await kv.set(k, "{}");
     const bundle = await repoOf().repo.exportAll();
     await expect(repo.importAll(bundle, { mode: "merge" })).rejects.toBeInstanceOf(UnsupportedSchemaError);
     await repo.importAll(bundle, { mode: "replace" });
     expect((await repo.getIndex()).schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
-    for (const k of [Keys.award("old"), Keys.espp("olde"), Keys.sales(2024, 0), Keys.sales(2024, 1)]) expect(await kv.get(k)).toBeNull();
+    for (const k of [Keys.award("old"), Keys.espp("olde"), Keys.sales(2024)]) expect(await kv.get(k)).toBeNull();
   });
   it("keeps unknown tax rules and non-string labels out of settings", async () => {
     const { kv, repo } = repoOf();
@@ -85,14 +85,15 @@ describe("repository basics", () => {
     expect(idx.modified["award:acme-g1"]).toBe(clock());
     expect(typeof kv.map.get("eq:award:acme-g1")).toBe("string"); // JSON-string encoding
   });
-  it("delete removes from index and store; price cache is separate", async () => {
+  it("delete removes from index and store; asset refs are separate", async () => {
     const { kv, repo } = repoOf();
     await repo.saveAward(award("a"));
     await repo.deleteAward("a");
     expect((await repo.getIndex()).awardIds).toEqual([]);
     expect(kv.map.has("eq:award:a")).toBe(false);
-    await repo.savePriceCache({ fetchedAt: clock(), prices: { ACME: { price: 55, asOf: "2026-06-12" } } });
-    expect((await repo.getPriceCache())?.prices["ACME"]?.price).toBe(55);
+    expect(await repo.getAssetRefs()).toEqual({});
+    await repo.saveAssetRefs({ ACME: { assetId: "a1", currency: "USD" } });
+    expect((await repo.getAssetRefs())["ACME"]?.assetId).toBe("a1");
     expect((await repo.getIndex()).awardIds).toEqual([]);
   });
 });
@@ -122,52 +123,28 @@ describe("size cap", () => {
   });
   it("addonId is configurable and counts toward the row size", async () => {
     const kv = new MemoryKv();
-    const cache = { fetchedAt: clock(), prices: {} }; // price cache bypasses the index
-    const cap = rowBytes("equity", "eq:cache:prices", JSON.stringify(cache));
-    await expect(new EquityRepository(kv, { maxValueBytes: cap, now: clock }).savePriceCache(cache)).resolves.toBeUndefined();
-    await expect(new EquityRepository(kv, { maxValueBytes: cap, addonId: "equity-longer-id", now: clock }).savePriceCache(cache)).rejects.toBeInstanceOf(ValueTooLargeError);
+    const refs = { ACME: { assetId: "a1" } }; // asset refs bypass the index
+    const cap = rowBytes("equity", "eq:assets", JSON.stringify(refs));
+    await expect(new EquityRepository(kv, { maxValueBytes: cap, now: clock }).saveAssetRefs(refs)).resolves.toBeUndefined();
+    await expect(new EquityRepository(kv, { maxValueBytes: cap, addonId: "equity-longer-id", now: clock }).saveAssetRefs(refs)).rejects.toBeInstanceOf(ValueTooLargeError);
   });
-  it("a single sale larger than the cap is rejected", async () => {
-    const { repo } = repoOf(new MemoryKv(), 200);
-    await expect(repo.saveSales(2026, [{ ...sale(1), activityId: "y".repeat(400) }])).rejects.toBeInstanceOf(ValueTooLargeError);
+  it("a year of sales over the cap is rejected and nothing is written", async () => {
+    const { kv, repo } = repoOf(new MemoryKv(), 1000);
+    await expect(repo.saveSales(2026, Array.from({ length: 40 }, (_, i) => sale(i)))).rejects.toBeInstanceOf(ValueTooLargeError);
+    expect(kv.map.size).toBe(0);
   });
 });
 
-describe("sales spill", () => {
-  it("stores small sets in one chunk and reads them back", async () => {
+describe("sales", () => {
+  it("stores a year in one record and reads it back; an empty year removes it", async () => {
     const { kv, repo } = repoOf();
     await repo.upsertSales(SALES);
     expect((await repo.getSales(2026)).map((s) => s.id)).toEqual(["s4", "s5", "s3", "s1", "s2"]); // (sellDate, id) order
     expect([...kv.map.keys()].filter((k) => k.startsWith("eq:sales"))).toEqual(["eq:sales:2026"]);
-    expect((await repo.getIndex()).saleChunks).toEqual({ "2026": 1 });
-  });
-  it("spills into eq:sales:<year>:<n> chunks near the cap and shrinks back", async () => {
-    const { kv, repo } = repoOf(new MemoryKv(), 1000);
-    const many = Array.from({ length: 40 }, (_, i) => sale(i));
-    await repo.saveSales(2026, many);
-    const chunkKeys = [...kv.map.keys()].filter((k) => k.startsWith("eq:sales:2026"));
-    expect(chunkKeys.length).toBeGreaterThan(1);
-    expect(chunkKeys).toContain("eq:sales:2026:1");
-    for (const k of chunkKeys) expect(rowBytes("equity", k, kv.map.get(k)!)).toBeLessThanOrEqual(1000);
-    expect(await repo.getSales(2026)).toEqual(many);
-    expect((await repo.getIndex()).saleChunks["2026"]).toBe(chunkKeys.length);
-    await repo.saveSales(2026, many.slice(0, 2)); // shrink: stale chunks removed
-    expect([...kv.map.keys()].filter((k) => k.startsWith("eq:sales:2026"))).toEqual(["eq:sales:2026"]);
+    expect((await repo.getIndex()).saleYears).toEqual([2026]);
     await repo.saveSales(2026, []);
     expect([...kv.map.keys()].some((k) => k.startsWith("eq:sales:"))).toBe(false);
-    expect((await repo.getIndex()).saleChunks).toEqual({});
-  });
-  it("property: any number of sales round-trips and every stored value is within the cap", async () => {
-    await fc.assert(
-      fc.asyncProperty(fc.integer({ min: 0, max: 80 }), fc.integer({ min: 400, max: 3000 }), async (n, cap) => {
-        const { kv, repo } = repoOf(new MemoryKv(), cap);
-        const sales = Array.from({ length: n }, (_, i) => sale(i));
-        await repo.saveSales(2027, sales);
-        expect(await repo.getSales(2027)).toEqual(sales);
-        for (const [k, v] of kv.map) if (k.startsWith("eq:sales")) expect(rowBytes("equity", k, v)).toBeLessThanOrEqual(cap);
-      }),
-      { numRuns: 40 },
-    );
+    expect((await repo.getIndex()).saleYears).toEqual([]);
   });
   it("upsert replaces by id and keeps date order", async () => {
     const { repo } = repoOf();
@@ -231,7 +208,7 @@ describe("interrupted writes + repairIndex", () => {
     kv.map.delete("eq:index"); // index lost entirely
     await repo.repairIndex({ awardIds: ["c"], offeringIds: ["o1"], saleYears: [2026] });
     const idx = await repo.getIndex();
-    expect(idx).toMatchObject({ awardIds: ["c"], offeringIds: ["o1"], saleChunks: { "2026": 1 } });
+    expect(idx).toMatchObject({ awardIds: ["c"], offeringIds: ["o1"], saleYears: [2026] });
     expect(idx.modified["settings"]).toBeDefined();
     kv.map.set("eq:index", "{not json");
     await expect(repo.getIndex()).rejects.toMatchObject({ code: "corrupt" });

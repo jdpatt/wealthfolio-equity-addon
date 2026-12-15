@@ -6,7 +6,6 @@
  * {addon_id, key, value}, not on the value alone. So the cap here is measured as the UTF-8 byte
  * length of JSON.stringify({addon_id: addonId, key, value}) (addonId configurable, default
  * "equity"), which also accounts for the extra escaping of the JSON-in-a-string value.
- * Sales chunk packing uses the same exact measure.
  *
  * Write order: record(s) first, then index (so a crash leaves an unindexed record, which
  * repairIndex() can re-adopt, never an index entry pointing at nothing). Deletes run the other
@@ -79,8 +78,6 @@ function assertId(id: string): string {
 export function rowBytes(addonId: string, key: string, value: string): number {
   return utf8Length(JSON.stringify({ addon_id: addonId, key, value }));
 }
-/** Extra bytes a string adds to a row once JSON-escaped (additive over concatenation). */
-const escapedLength = (s: string): number => utf8Length(JSON.stringify(s)) - 2;
 
 export function utf8Length(s: string): number {
   let n = 0;
@@ -99,10 +96,10 @@ export function utf8Length(s: string): number {
 export const Keys = {
   index: "eq:index",
   settings: "eq:settings",
-  priceCache: "eq:cache:prices",
+  assetRefs: "eq:assets",
   award: (id: string) => validateKey(`eq:award:${assertId(id)}`),
   espp: (id: string) => validateKey(`eq:espp:${assertId(id)}`),
-  sales: (year: number, chunk = 0) => validateKey(chunk === 0 ? `eq:sales:${year}` : `eq:sales:${year}:${chunk}`),
+  sales: (year: number) => validateKey(`eq:sales:${year}`),
 } as const;
 
 // ------------------------------------------------------------------ shapes
@@ -110,18 +107,22 @@ export interface EquityIndex {
   schemaVersion: number;
   awardIds: string[];
   offeringIds: string[];
-  /** year -> number of chunks (base `eq:sales:<year>` plus `:1`, `:2`, ...). Sale ids live inside chunks. */
-  saleChunks: Record<string, number>;
+  /** Years that have an `eq:sales:<year>` record, ascending. */
+  saleYears: number[];
   /** record name ("settings", "award:<id>", "espp:<id>", "sales:<year>") -> ISO timestamp. */
   modified: Record<string, string>;
 }
 
-export interface PriceCache {
-  fetchedAt: string;
-  prices: Record<string, { price: number; asOf: ISODate | null }>;
+/** Where a symbol's quotes live in Wealthfolio, remembered from the last holding seen for it. */
+export interface AssetRef {
+  assetId: string;
+  currency?: string;
+  name?: string;
 }
+/** symbol (upper-cased) -> asset. */
+export type AssetRefs = Record<string, AssetRef>;
 
-interface SalesChunk {
+interface SalesRecord {
   year: number;
   sales: SaleEvent[];
 }
@@ -140,7 +141,7 @@ export interface ExportBundle {
 export interface RepairCandidates {
   awardIds?: readonly string[];
   offeringIds?: readonly string[];
-  /** Years to probe for sale chunks (no list-keys API exists, so unknown years must be named). */
+  /** Years to probe for sales records (no list-keys API exists, so unknown years must be named). */
   saleYears?: readonly number[];
 }
 
@@ -149,7 +150,7 @@ export interface RepairReport {
   removedAwards: string[];
   addedOfferings: string[];
   removedOfferings: string[];
-  saleChunks: Record<string, number>;
+  saleYears: number[];
 }
 
 export interface RepositoryOptions {
@@ -160,8 +161,9 @@ export interface RepositoryOptions {
   now?: () => string;
 }
 
-const emptyIndex = (): EquityIndex => ({ schemaVersion: CURRENT_SCHEMA_VERSION, awardIds: [], offeringIds: [], saleChunks: {}, modified: {} });
+const emptyIndex = (): EquityIndex => ({ schemaVersion: CURRENT_SCHEMA_VERSION, awardIds: [], offeringIds: [], saleYears: [], modified: {} });
 const uniq = <T>(xs: readonly T[]): T[] => [...new Set(xs)];
+const sortedYears = (ys: readonly number[]): number[] => uniq(ys).sort((a, b) => a - b);
 
 export class EquityRepository {
   readonly maxValueBytes: number;
@@ -180,11 +182,16 @@ export class EquityRepository {
   // ---------------------------------------------------------- low level
   /** Validates key, enforces the byte cap, then writes JSON text. Nothing is written on failure. */
   private async putJson(key: string, value: unknown): Promise<void> {
+    await this.kv.set(key, this.checkedText(key, value));
+  }
+
+  /** The JSON text to store under `key`; throws ValueTooLargeError when the row would be over the cap. */
+  private checkedText(key: string, value: unknown): string {
     validateKey(key);
     const text = JSON.stringify(value);
     const bytes = rowBytes(this.addonId, key, text);
     if (bytes > this.maxValueBytes) throw new ValueTooLargeError(key, bytes, this.maxValueBytes);
-    await this.kv.set(key, text);
+    return text;
   }
 
   private async getJson<T>(key: string): Promise<T | null> {
@@ -281,63 +288,31 @@ export class EquityRepository {
   }
 
   // ---------------------------------------------------------- sales
-  /** Greedy packing into chunks that each serialise to <= maxValueBytes. */
-  private packSales(year: number, sales: readonly SaleEvent[]): SaleEvent[][] {
-    const emptyText = JSON.stringify({ year, sales: [] });
-    const overheadFor = (n: number) => rowBytes(this.addonId, Keys.sales(year, n), emptyText);
-    const chunks: SaleEvent[][] = [];
-    let cur: SaleEvent[] = [];
-    let size = overheadFor(0);
-    for (const s of sales) {
-      const len = escapedLength(JSON.stringify(s));
-      const add = len + (cur.length ? 1 : 0); // comma separator
-      if (cur.length && size + add > this.maxValueBytes) {
-        chunks.push(cur);
-        cur = [];
-        size = overheadFor(chunks.length);
-      }
-      const addNow = len + (cur.length ? 1 : 0);
-      if (size + addNow > this.maxValueBytes) {
-        throw new ValueTooLargeError(Keys.sales(year, chunks.length), size + addNow, this.maxValueBytes);
-      }
-      cur.push(s);
-      size += addNow;
-    }
-    if (cur.length) chunks.push(cur);
-    return chunks;
-  }
-
   async getSales(year: number): Promise<SaleEvent[]> {
-    const count = (await this.getIndex()).saleChunks[String(year)] ?? 0;
-    const out: SaleEvent[] = [];
-    for (let n = 0; n < count; n++) {
-      const c = await this.getJson<SalesChunk>(Keys.sales(year, n));
-      if (c) out.push(...c.sales);
-    }
-    return out;
+    return (await this.getJson<SalesRecord>(Keys.sales(year)))?.sales ?? [];
   }
 
-  /** Replaces all sales for a year, spilling to `eq:sales:<year>:<n>` chunks when near the cap. */
+  /** Replaces all sales for a year in `eq:sales:<year>`; an empty list removes the record. */
   async saveSales(year: number, sales: readonly SaleEvent[]): Promise<void> {
-    const chunks = this.packSales(year, sales);
-    const oldCount = (await this.getIndex()).saleChunks[String(year)] ?? 0;
-    for (let n = 0; n < chunks.length; n++) await this.putJson(Keys.sales(year, n), { year, sales: chunks[n] } satisfies SalesChunk);
-    await this.updateIndex((i) => {
-      if (chunks.length === 0) {
-        delete i.saleChunks[String(year)];
+    if (sales.length === 0) {
+      await this.updateIndex((i) => {
+        i.saleYears = i.saleYears.filter((y) => y !== year);
         delete i.modified[`sales:${year}`];
-      } else {
-        i.saleChunks[String(year)] = chunks.length;
-        i.modified[`sales:${year}`] = this.now();
-      }
+      });
+      await this.kv.delete(Keys.sales(year));
+      return;
+    }
+    await this.putJson(Keys.sales(year), { year, sales: [...sales] } satisfies SalesRecord);
+    await this.updateIndex((i) => {
+      i.saleYears = sortedYears([...i.saleYears, year]);
+      i.modified[`sales:${year}`] = this.now();
     });
-    for (let n = chunks.length; n < oldCount; n++) await this.kv.delete(Keys.sales(year, n)); // stale tail, after index
   }
 
   /** Every stored sale, oldest year first. */
   async listSales(): Promise<SaleEvent[]> {
-    const years = Object.keys((await this.getIndex()).saleChunks).map(Number).sort((a, b) => a - b);
     const out: SaleEvent[] = [];
+    const years = (await this.getIndex()).saleYears;
     for (const y of years) out.push(...(await this.getSales(y)));
     return out;
   }
@@ -351,7 +326,7 @@ export class EquityRepository {
     const byYear = new Map<number, SaleEvent[]>();
     for (const s of sales) byYear.set(yearOf(s.sellDate), [...(byYear.get(yearOf(s.sellDate)) ?? []), s]);
     const ids = new Set(sales.map((s) => s.id));
-    const indexed = Object.keys((await this.getIndex()).saleChunks).map(Number);
+    const indexed = (await this.getIndex()).saleYears;
     for (const year of new Set([...indexed, ...byYear.keys()])) {
       const before = await this.getSales(year);
       const batch = byYear.get(year) ?? [];
@@ -379,18 +354,18 @@ export class EquityRepository {
     );
   }
 
-  // ---------------------------------------------------------- price cache (disposable, not indexed)
-  getPriceCache(): Promise<PriceCache | null> {
-    return this.getJson<PriceCache>(Keys.priceCache);
+  // ---------------------------------------------------------- asset refs (not indexed, not exported)
+  async getAssetRefs(): Promise<AssetRefs> {
+    return (await this.getJson<AssetRefs>(Keys.assetRefs)) ?? {};
   }
-  savePriceCache(c: PriceCache): Promise<void> {
-    return this.putJson(Keys.priceCache, c);
+  saveAssetRefs(refs: AssetRefs): Promise<void> {
+    return this.putJson(Keys.assetRefs, refs);
   }
 
   // ---------------------------------------------------------- repair
   /**
    * Rebuilds the index from known ids: the union of ids already in the index and `candidates`,
-   * keeping those whose record exists and dropping dangling ones. Sale chunk counts are re-probed
+   * keeping those whose record exists and dropping dangling ones. Sale years are re-probed
    * for indexed years plus `candidates.saleYears`. A corrupt/missing index is rebuilt from
    * candidates alone. A schema version other than the current one still throws.
    */
@@ -410,32 +385,27 @@ export class EquityRepository {
     const cleanIds = (ids: readonly string[] | undefined) => uniq((ids ?? []).filter((x) => ID_RE.test(x)));
     const awardIds = await keep(uniq([...old.awardIds, ...cleanIds(candidates.awardIds)]), Keys.award);
     const offeringIds = await keep(uniq([...old.offeringIds, ...cleanIds(candidates.offeringIds)]), Keys.espp);
-    const years = uniq([...Object.keys(old.saleChunks), ...(candidates.saleYears ?? []).map(String)]);
-    const saleChunks: Record<string, number> = {};
-    for (const y of years) {
-      let n = 0;
-      while ((await this.kv.get(Keys.sales(Number(y), n))) != null) n++;
-      if (n > 0) saleChunks[y] = n;
-    }
+    const saleYears: number[] = [];
+    for (const y of sortedYears([...old.saleYears, ...(candidates.saleYears ?? [])])) if ((await this.kv.get(Keys.sales(y))) != null) saleYears.push(y);
     const modified: Record<string, string> = {};
     const stamp = this.now();
     const live = new Set([
       "settings",
       ...awardIds.map((i) => `award:${i}`),
       ...offeringIds.map((i) => `espp:${i}`),
-      ...Object.keys(saleChunks).map((y) => `sales:${y}`),
+      ...saleYears.map((y) => `sales:${y}`),
     ]);
     for (const k of live) modified[k] = old.modified[k] ?? stamp;
     if ((await this.kv.get(Keys.settings)) == null) delete modified["settings"];
 
-    const next: EquityIndex = { schemaVersion: CURRENT_SCHEMA_VERSION, awardIds, offeringIds, saleChunks, modified };
+    const next: EquityIndex = { schemaVersion: CURRENT_SCHEMA_VERSION, awardIds, offeringIds, saleYears, modified };
     await this.putJson(Keys.index, next);
     return {
       addedAwards: awardIds.filter((x) => !old.awardIds.includes(x)),
       removedAwards: old.awardIds.filter((x) => !awardIds.includes(x)),
       addedOfferings: offeringIds.filter((x) => !old.offeringIds.includes(x)),
       removedOfferings: old.offeringIds.filter((x) => !offeringIds.includes(x)),
-      saleChunks,
+      saleYears,
     };
   }
 
@@ -443,7 +413,7 @@ export class EquityRepository {
   async exportAll(): Promise<ExportBundle> {
     const index = await this.getIndex();
     const sales: Record<string, SaleEvent[]> = {};
-    for (const y of Object.keys(index.saleChunks)) sales[y] = await this.getSales(Number(y));
+    for (const y of index.saleYears) sales[String(y)] = await this.getSales(y);
     return {
       format: EXPORT_FORMAT,
       schemaVersion: CURRENT_SCHEMA_VERSION,
@@ -486,25 +456,23 @@ export class EquityRepository {
     const salesByYear = bundle.sales;
     for (const a of awards) assertId(a.id);
     for (const o of offerings) assertId(o.id);
-    const chunkPlans = Object.entries(salesByYear).map(([y, list]) => {
+    const salePlans = Object.entries(salesByYear).flatMap(([y, list]) => {
       if (!/^\d{4}$/.test(y) || !Array.isArray(list)) throw new EquityStorageError("invalid-import", `Bad sales year ${y}`);
-      return { year: Number(y), chunks: this.packSales(Number(y), list) }; // also enforces the cap up front
+      const year = Number(y);
+      return list.length ? [{ year, text: this.checkedText(Keys.sales(year), { year, sales: list } satisfies SalesRecord) }] : []; // cap checked up front
     });
 
     const old = await this.getIndexLenient(mode === "replace");
     for (const a of awards) await this.putJson(Keys.award(a.id), a);
     for (const o of offerings) await this.putJson(Keys.espp(o.id), o);
-    for (const p of chunkPlans) {
-      for (let n = 0; n < p.chunks.length; n++) await this.putJson(Keys.sales(p.year, n), { year: p.year, sales: p.chunks[n] });
-    }
+    for (const p of salePlans) await this.kv.set(Keys.sales(p.year), p.text);
     if (bundle.settings) await this.putJson(Keys.settings, normalizeSettings(bundle.settings));
 
     const stamp = this.now();
     const next: EquityIndex = mode === "merge" ? { ...old, modified: { ...old.modified } } : emptyIndex();
     next.awardIds = uniq([...(mode === "merge" ? old.awardIds : []), ...awards.map((a) => a.id)]);
     next.offeringIds = uniq([...(mode === "merge" ? old.offeringIds : []), ...offerings.map((o) => o.id)]);
-    next.saleChunks = mode === "merge" ? { ...old.saleChunks } : {};
-    for (const p of chunkPlans) if (p.chunks.length) next.saleChunks[String(p.year)] = p.chunks.length;
+    next.saleYears = sortedYears([...(mode === "merge" ? old.saleYears : []), ...salePlans.map((p) => p.year)]);
     next.modified = { ...(mode === "merge" ? old.modified : bundle.index?.modified ?? {}) };
     for (const a of awards) next.modified[`award:${a.id}`] ??= stamp;
     for (const o of offerings) next.modified[`espp:${o.id}`] ??= stamp;
@@ -514,17 +482,14 @@ export class EquityRepository {
     if (mode === "replace") {
       for (const id of old.awardIds) if (!next.awardIds.includes(id)) await this.kv.delete(Keys.award(id));
       for (const id of old.offeringIds) if (!next.offeringIds.includes(id)) await this.kv.delete(Keys.espp(id));
-      for (const [y, count] of Object.entries(old.saleChunks)) {
-        const keepN = next.saleChunks[y] ?? 0;
-        for (let n = keepN; n < count; n++) await this.kv.delete(Keys.sales(Number(y), n));
-      }
+      for (const y of old.saleYears) if (!next.saleYears.includes(y)) await this.kv.delete(Keys.sales(y));
       if (!bundle.settings) await this.kv.delete(Keys.settings);
     }
   }
 
   /**
    * The stored index, or an empty one when it is corrupt. With `replacingOlder`, an index of an older schema
-   * is read only for the ids and chunk counts that a replace import deletes; its records are never read.
+   * is read only for the ids and sale years that a replace import deletes; its records are never read.
    */
   private async getIndexLenient(replacingOlder = false): Promise<EquityIndex> {
     try {
@@ -532,10 +497,11 @@ export class EquityRepository {
     } catch (e) {
       if (e instanceof StorageCorruptionError) return emptyIndex();
       if (replacingOlder && e instanceof UnsupportedSchemaError && typeof e.found === "number" && e.found < CURRENT_SCHEMA_VERSION) {
-        const raw = (await this.getJson<Partial<EquityIndex>>(Keys.index)) ?? {};
+        // Older schemas list sale years as the keys of `saleChunks`.
+        const raw = ((await this.getJson<Record<string, unknown>>(Keys.index)) ?? {}) as { awardIds?: unknown; offeringIds?: unknown; saleChunks?: unknown };
         const ids = (x: unknown) => (Array.isArray(x) ? x.filter((id): id is string => typeof id === "string") : []);
-        const chunks = raw.saleChunks && typeof raw.saleChunks === "object" ? raw.saleChunks : {};
-        return { ...emptyIndex(), awardIds: ids(raw.awardIds), offeringIds: ids(raw.offeringIds), saleChunks: Object.fromEntries(Object.entries(chunks).filter(([, n]) => Number.isInteger(n))) };
+        const years = raw.saleChunks && typeof raw.saleChunks === "object" ? Object.keys(raw.saleChunks) : [];
+        return { ...emptyIndex(), awardIds: ids(raw.awardIds), offeringIds: ids(raw.offeringIds), saleYears: sortedYears(years.filter((y) => /^\d{4}$/.test(y)).map(Number)) };
       }
       throw e;
     }

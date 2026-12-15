@@ -433,7 +433,7 @@ export interface SymbolQuote {
 export function symbolQuote(symbol: string, ctx: PricingCtx): SymbolQuote {
   const sp = priceFor(ctx.prices, symbol);
   const price = currentPriceFor(symbol, ctx);
-  const q = sp && (sp.source === "quote" || sp.source === "cache") ? sp.quotes : [];
+  const q = sp?.source === "quote" ? sp.quotes : [];
   const last = q[q.length - 1];
   const prev = q[q.length - 2];
   const change = last && prev && price === last.close ? roundTo(last.close - prev.close, 4) : null;

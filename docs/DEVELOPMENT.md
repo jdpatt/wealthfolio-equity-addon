@@ -57,4 +57,4 @@ Import with ⋮ > Settings > Data: paste the JSON, Preview, choose Replace or Me
 - `quotes.getHistory(assetId)` returns newest first, with a `timestamp` field. Pass the holding's instrument id as the asset id.
 - Storage holds strings only. The host caps the whole serialized `{addon_id, key, value}` row at 250,000 bytes and its error is generic, so `equity-core` checks the size itself and throws `ValueTooLargeError`. There is no list-keys API, hence the `eq:index` key.
 - Uninstalling wipes addon storage. Updating keeps it.
-- `portfolio.getHoldings` can throw while the host is recalculating. The price adapter falls back to cached prices in that case.
+- `portfolio.getHoldings` can throw while the host is recalculating. The price adapter then reads quotes by the stored asset id (`eq:assets`).

@@ -22,7 +22,7 @@ export const createEnable = (today: () => string = () => localToday()): AddonEna
     accounts: ctx.api.accounts,
     portfolio: ctx.api.portfolio,
     quotes: ctx.api.quotes,
-    cache: { get: () => repo.getPriceCache(), save: (c) => repo.savePriceCache(c) },
+    assetRefs: { get: () => repo.getAssetRefs(), save: (r) => repo.saveAssetRefs(r) },
     log,
   });
 

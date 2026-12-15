@@ -2,9 +2,11 @@
  * Price adapter: symbol -> held instrument id -> quote history -> equity-core Quote[].
  * Holdings are searched across all accounts (case-insensitive symbol match); the instrument id is the
  * asset id for quotes.getHistory (Phase 0 P4: newest first, `timestamp` is an ISO datetime).
+ * The last asset seen per symbol is stored (`eq:assets`), so quotes are still read when the symbol is
+ * no longer held or holdings cannot be read (during a recalculation). Quotes themselves are not stored.
  * Pricing math stays in equity-core (resolveCurrentPrice / fmvForDate).
  */
-import { resolveCurrentPrice, sortQuotes, type PriceCache, type PriceResolution, type Quote } from "equity-core";
+import { resolveCurrentPrice, sortQuotes, type AssetRefs, type PriceResolution, type Quote } from "equity-core";
 
 export interface AccountLite {
   id: string;
@@ -23,35 +25,35 @@ export interface PriceDeps {
   accounts: { getAll(): Promise<AccountLite[]> };
   portfolio: { getHoldings(accountId: string): Promise<HoldingLite[]> };
   quotes: { getHistory(assetId: string): Promise<HostQuote[]> };
-  cache: { get(): Promise<PriceCache | null>; save(c: PriceCache): Promise<void> };
-  now?: () => string;
+  assetRefs: { get(): Promise<AssetRefs>; save(r: AssetRefs): Promise<void> };
   log?: (msg: string) => void;
 }
 
 export const NO_QUOTE_NOTICE = "Hold at least one share so a quote exists, or enter a manual price.";
-const HISTORY_CACHE_CAP = 800;
 
-export type RawStatus = "live" | "cache" | "missing";
+/**
+ * live: quotes of a held symbol (or of its stored asset while holdings cannot be read).
+ * notHeld: the symbol is cleanly not held; quotes, if any, come from its stored asset.
+ * missing: no quotes.
+ */
+export type RawStatus = "live" | "notHeld" | "missing";
 
-/** What the host (or the cache) told us, before the manual price is considered. */
+/** What the host told us, before the manual price is considered. */
 export interface RawSymbolData {
   symbol: string;
   assetId: string | null;
-  /** Live or failure-fallback quotes; empty when status is "missing". */
+  /** Empty when status is "missing". */
   quotes: Quote[];
   status: RawStatus;
   /** A holdings/quotes call threw (e.g. recalculation pending), as opposed to "not held". */
   lookupFailed: boolean;
-  cachedAt: string | null;
-  /** Cached history kept as a last resort when the symbol is cleanly missing and no manual price exists. */
-  cachedQuotes: Quote[];
-  /** Currency of the quotes (live or cached), from the Wealthfolio holding; null when unknown. */
+  /** Currency of the quotes, from the Wealthfolio holding; null when unknown. */
   currency: string | null;
-  /** Instrument name from the Wealthfolio holding (live or cached); null when unknown. */
+  /** Instrument name from the Wealthfolio holding; null when unknown. */
   name?: string | null;
 }
 
-export type PriceSource = "quote" | "cache" | "manual" | "none";
+export type PriceSource = "quote" | "manual" | "none";
 
 export interface SymbolPrice {
   symbol: string;
@@ -116,16 +118,7 @@ export async function findInstrumentIds(
   return { ids, currencies, names, failed };
 }
 
-type CachedEntry = PriceCache["prices"][string] & { assetId?: string; history?: Quote[]; currency?: string; name?: string };
-
-function cachedHistory(cache: PriceCache | null, symbol: string): { quotes: Quote[]; assetId: string | null; currency: string | null; name: string | null } | null {
-  const e = cache?.prices?.[symbol] as CachedEntry | undefined;
-  if (!e) return null;
-  const quotes = Array.isArray(e.history) && e.history.length ? sortQuotes(e.history) : e.asOf ? sortQuotes([{ date: e.asOf, close: e.price }]) : [];
-  return quotes.length ? { quotes, assetId: e.assetId ?? null, currency: typeof e.currency === "string" ? e.currency : null, name: typeof e.name === "string" ? e.name : null } : null;
-}
-
-/** Fetches raw data for each symbol, using live quotes where possible and the cache as fallback. */
+/** Fetches quotes for each symbol: by its holding, else by its stored asset. Stores newly seen assets. */
 export async function fetchRawPrices(deps: PriceDeps, symbols: readonly string[], tickers: Readonly<Record<string, readonly string[]>> = {}): Promise<Record<string, RawSymbolData>> {
   const syms = [...new Set(symbols.map(normSymbol).filter(Boolean))];
   const out: Record<string, RawSymbolData> = {};
@@ -133,68 +126,53 @@ export async function fetchRawPrices(deps: PriceDeps, symbols: readonly string[]
   // A symbol is looked up by its Wealthfolio tickers (current first), then by itself.
   const lookFor = (s: string) => [...(Object.entries(tickers).find(([k]) => normSymbol(k) === s)?.[1] ?? []).map(normSymbol), s];
   const { ids: byTicker, currencies: currencyByTicker, names: nameByTicker, failed: holdingsFailed } = await findInstrumentIds(deps, syms.flatMap(lookFor));
-  const ids = new Map<string, string>();
-  const currencies = new Map<string, string>();
-  const names = new Map<string, string>();
-  for (const s of syms) {
-    const hit = lookFor(s).find((t) => byTicker.has(t));
-    if (hit) ids.set(s, byTicker.get(hit)!);
-    if (hit && currencyByTicker.has(hit)) currencies.set(s, currencyByTicker.get(hit)!);
-    if (hit && nameByTicker.has(hit)) names.set(s, nameByTicker.get(hit)!);
-  }
-  let cache: PriceCache | null = null;
+  let stored: AssetRefs = {};
   try {
-    cache = await deps.cache.get();
+    stored = await deps.assetRefs.get();
   } catch (e) {
-    deps.log?.(`price cache unreadable: ${String(e)}`);
+    deps.log?.(`stored assets unreadable: ${String(e)}`);
   }
-  const cachedAt = cache?.fetchedAt ?? null;
-  const fresh: Record<string, CachedEntry> = {};
+  const refs: AssetRefs = { ...stored };
 
   for (const symbol of syms) {
-    const assetId = ids.get(symbol) ?? null;
+    const hit = lookFor(symbol).find((t) => byTicker.has(t));
+    if (hit) {
+      const currency = currencyByTicker.get(hit);
+      const name = nameByTicker.get(hit);
+      refs[symbol] = { assetId: byTicker.get(hit)!, ...(currency ? { currency } : {}), ...(name ? { name } : {}) };
+    }
+    const ref = refs[symbol];
     let quotes: Quote[] = [];
     let historyFailed = false;
-    if (assetId) {
+    if (ref) {
       try {
-        quotes = mapHostQuotes(await deps.quotes.getHistory(assetId));
+        quotes = mapHostQuotes(await deps.quotes.getHistory(ref.assetId));
       } catch (e) {
         historyFailed = true;
         deps.log?.(`quotes.getHistory(${symbol}) failed: ${String(e)}`);
       }
     }
-    if (quotes.length) {
-      const currency = currencies.get(symbol) ?? null;
-      const name = names.get(symbol) ?? null;
-      out[symbol] = { symbol, assetId, quotes, status: "live", lookupFailed: false, cachedAt: null, cachedQuotes: [], currency, name };
-      const last = quotes[quotes.length - 1]!;
-      fresh[symbol] = { price: last.close, asOf: last.date, assetId: assetId!, history: quotes.slice(-HISTORY_CACHE_CAP), ...(currency ? { currency } : {}), ...(name ? { name } : {}) };
-      continue;
-    }
-    const lookupFailed = historyFailed || (!assetId && holdingsFailed);
-    const cached = cachedHistory(cache, symbol);
-    // A failed lookup says nothing about whether the stock is held, so the cache is the best evidence.
-    // A clean "not held / empty history" prefers the manual price (see resolveSymbolPrice).
-    out[symbol] =
-      cached && lookupFailed
-        ? { symbol, assetId: assetId ?? cached.assetId, quotes: cached.quotes, status: "cache", lookupFailed, cachedAt, cachedQuotes: cached.quotes, currency: currencies.get(symbol) ?? cached.currency, name: names.get(symbol) ?? cached.name }
-        : { symbol, assetId, quotes: [], status: "missing", lookupFailed, cachedAt, cachedQuotes: cached?.quotes ?? [], currency: currencies.get(symbol) ?? cached?.currency ?? null, name: names.get(symbol) ?? cached?.name ?? null };
+    const status: RawStatus = !quotes.length ? "missing" : hit || holdingsFailed ? "live" : "notHeld";
+    out[symbol] = {
+      symbol,
+      assetId: ref?.assetId ?? null,
+      quotes,
+      status,
+      lookupFailed: historyFailed || (!hit && holdingsFailed),
+      currency: ref?.currency ?? null,
+      name: ref?.name ?? null,
+    };
   }
 
-  if (Object.keys(fresh).length) {
+  if (JSON.stringify(refs) !== JSON.stringify(stored)) {
     try {
-      await deps.cache.save({
-        fetchedAt: (deps.now ?? (() => new Date().toISOString()))(),
-        prices: { ...(cache?.prices ?? {}), ...fresh },
-      });
+      await deps.assetRefs.save(refs);
     } catch (e) {
-      deps.log?.(`price cache not saved: ${String(e)}`); // disposable: must not break pricing
+      deps.log?.(`stored assets not saved: ${String(e)}`);
     }
   }
   return out;
 }
-
-const from = (at: string | null) => (at ? ` from ${at.slice(0, 10)}` : "");
 
 /** Combines raw data with the manual per-symbol price into what the UI uses. */
 export function resolveSymbolPrice(raw: RawSymbolData, manualPrice: number | null | undefined): SymbolPrice {
@@ -202,15 +180,6 @@ export function resolveSymbolPrice(raw: RawSymbolData, manualPrice: number | nul
   const base = { symbol: raw.symbol, assetId: raw.assetId, currency: raw.currency ?? null, name: raw.name ?? null };
   if (raw.status === "live") {
     return { ...base, quotes: raw.quotes, source: "quote", current: resolveCurrentPrice(raw.quotes, manual), notice: null };
-  }
-  if (raw.status === "cache") {
-    return {
-      ...base,
-      quotes: raw.quotes,
-      source: "cache",
-      current: resolveCurrentPrice(raw.quotes, manual),
-      notice: `${raw.symbol}: live quote lookup failed, using cached prices${from(raw.cachedAt)}.`,
-    };
   }
   if (manual !== null) {
     return {
@@ -222,13 +191,14 @@ export function resolveSymbolPrice(raw: RawSymbolData, manualPrice: number | nul
       notice: `${raw.symbol}: no market quote, using your manual price. ${NO_QUOTE_NOTICE}`,
     };
   }
-  if (raw.cachedQuotes.length) {
+  if (raw.status === "notHeld") {
+    const current = resolveCurrentPrice(raw.quotes, null);
     return {
       ...base,
-      quotes: raw.cachedQuotes,
-      source: "cache",
-      current: resolveCurrentPrice(raw.cachedQuotes, null),
-      notice: `${raw.symbol}: no live quote, using cached prices${from(raw.cachedAt)}. ${NO_QUOTE_NOTICE}`,
+      quotes: raw.quotes,
+      source: "quote",
+      current,
+      notice: `${raw.symbol}: not held, using Wealthfolio quotes up to ${current.asOf ?? "?"}. ${NO_QUOTE_NOTICE}`,
     };
   }
   return {
@@ -236,7 +206,7 @@ export function resolveSymbolPrice(raw: RawSymbolData, manualPrice: number | nul
     quotes: [],
     source: "none",
     current: { price: null, source: "none", asOf: null },
-    notice: `${raw.symbol}: no quote found. ${NO_QUOTE_NOTICE}`,
+    notice: raw.lookupFailed ? `${raw.symbol}: Wealthfolio quotes could not be read. They are read again when Wealthfolio finishes updating.` : `${raw.symbol}: no quote found. ${NO_QUOTE_NOTICE}`,
   };
 }
 
@@ -255,10 +225,10 @@ export const priceFor = (prices: PriceMap, symbol: string): SymbolPrice | undefi
 
 /**
  * Wealthfolio's holding page for a symbol, whose chart shows its price history: only when the price comes from
- * Wealthfolio quotes (live or cached) for a known asset. A manual price or no price has no page.
+ * Wealthfolio quotes for a known asset. A manual price or no price has no page.
  */
 export function holdingRoute(sp: SymbolPrice | undefined): string | null {
-  if (!sp?.assetId || (sp.source !== "quote" && sp.source !== "cache")) return null;
+  if (!sp?.assetId || sp.source !== "quote") return null;
   return `/holdings/${encodeURIComponent(sp.assetId)}`;
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SETTINGS, type PriceCache } from "equity-core";
+import { DEFAULT_SETTINGS, type AssetRefs } from "equity-core";
 import {
   holdingRoute,
   fetchRawPrices,
@@ -12,6 +12,7 @@ import {
   type HostQuote,
   type PriceDeps,
 } from "../src/prices";
+import { PriceService } from "../src/runtime";
 import { fmvFor } from "../src/viewModel";
 
 /** Fetch, then resolve against the manual prices (the two steps the app runs). */
@@ -24,12 +25,13 @@ const NEWEST_FIRST = [hq("2026-12-02", 364.51), hq("2026-12-01", 360), hq("2026-
 interface World {
   holdings?: Record<string, HoldingLite[] | Error>;
   history?: Record<string, HostQuote[] | Error>;
-  cache?: PriceCache | null;
+  refs?: AssetRefs;
   accountsError?: Error;
 }
 
 function deps(w: World) {
-  let saved: PriceCache | null = w.cache ?? null;
+  let saved: AssetRefs = w.refs ?? {};
+  let saves = 0;
   const calls: string[] = [];
   const d: PriceDeps = {
     accounts: {
@@ -54,10 +56,9 @@ function deps(w: World) {
         return h ?? [];
       },
     },
-    cache: { get: async () => saved, save: async (c) => void (saved = c) },
-    now: () => "2026-12-02T10:00:00.000Z",
+    assetRefs: { get: async () => saved, save: async (r) => void ((saved = r), saves++) },
   };
-  return { d, calls, saved: () => saved };
+  return { d, calls, saved: () => saved, saves: () => saves };
 }
 
 const held = (id: string, symbol: string): HoldingLite => ({ instrument: { id, symbol } });
@@ -114,12 +115,12 @@ describe("loadPrices", () => {
     expect(fmvFor("VTI", "2026-11-29", ctx).fmv).toBeNull();
   });
 
-  it("caches the history under the symbol", async () => {
-    const w = deps({ holdings: { a1: [held("uuid-vti", "VTI")] }, history: { "uuid-vti": NEWEST_FIRST } });
+  it("stores the asset seen for the symbol, and writes only when it changes", async () => {
+    const w = deps({ holdings: { a1: [{ instrument: { id: "uuid-vti", symbol: "VTI", name: "Vanguard" }, localCurrency: "usd" }] }, history: { "uuid-vti": NEWEST_FIRST } });
     await loadPrices(w.d, ["VTI"], {});
-    const c = w.saved()!;
-    expect(c.fetchedAt).toBe("2026-12-02T10:00:00.000Z");
-    expect(c.prices.VTI).toMatchObject({ price: 364.51, asOf: "2026-12-02" });
+    expect(w.saved()).toEqual({ VTI: { assetId: "uuid-vti", currency: "USD", name: "Vanguard" } });
+    await loadPrices(w.d, ["VTI"], {});
+    expect(w.saves()).toBe(1);
   });
 
   it("falls back to the manual price with a notice when the symbol is not held", async () => {
@@ -146,33 +147,33 @@ describe("loadPrices", () => {
     expect(p.ACME!.notice).toMatch(/hold at least one share/i);
   });
 
-  it("falls back to the cache when getHoldings throws", async () => {
-    const entry = { price: 360, asOf: "2026-12-01", assetId: "uuid-vti", history: [{ date: "2026-11-30", close: 350 }, { date: "2026-12-01", close: 360 }] };
-    const cache = { fetchedAt: "2026-12-01T09:00:00.000Z", prices: { VTI: entry } } as PriceCache;
-    const w = deps({ holdings: { a1: new Error("portfolio recalculation pending") }, cache });
-    const p = await loadPrices(w.d, ["VTI"], {});
-    expect(p.VTI!.source).toBe("cache");
-    expect(p.VTI!.current.price).toBe(360);
-    expect(p.VTI!.quotes).toHaveLength(2);
-    expect(p.VTI!.notice).toContain("2026-12-01");
-    expect(w.saved()).toBe(cache); // a failed lookup does not overwrite the cache
+  it("reads quotes by the stored asset when getHoldings throws", async () => {
+    const w = deps({ holdings: { a1: new Error("portfolio recalculation pending") }, history: { "uuid-vti": NEWEST_FIRST }, refs: { VTI: { assetId: "uuid-vti", currency: "USD" } } });
+    const p = await loadPrices(w.d, ["VTI"], { VTI: 1 });
+    expect(p.VTI!.source).toBe("quote");
+    expect(p.VTI!.current.price).toBe(364.51);
+    expect(p.VTI!.currency).toBe("USD");
+    expect(p.VTI!.notice).toBeNull();
   });
 
-  it("uses a one-point cache entry (price + asOf) when no history was stored", async () => {
-    const cache: PriceCache = { fetchedAt: "2026-12-01T09:00:00.000Z", prices: { VTI: { price: 360, asOf: "2026-12-01" } } };
-    const w = deps({ holdings: { a1: new Error("pending") }, cache });
-    const p = await loadPrices(w.d, ["VTI"], {});
-    expect(p.VTI!.current).toEqual({ price: 360, source: "quote", asOf: "2026-12-01" });
+  it("uses quotes of a stored asset no longer held, unless a manual price is set", async () => {
+    const w = deps({ holdings: { a1: [] }, history: { "uuid-vti": NEWEST_FIRST }, refs: { VTI: { assetId: "uuid-vti" } } });
+    const raw = await fetchRawPrices(w.d, ["VTI"]);
+    expect(raw.VTI!.status).toBe("notHeld");
+    const sp = resolveSymbolPrice(raw.VTI!, null);
+    expect([sp.source, sp.current.price, sp.assetId]).toEqual(["quote", 364.51, "uuid-vti"]);
+    expect(sp.notice).toContain("2026-12-02");
+    expect(resolveSymbolPrice(raw.VTI!, 50).source).toBe("manual");
   });
 
-  it("falls back to the cache when getHistory throws", async () => {
-    const cache: PriceCache = { fetchedAt: "2026-12-01T09:00:00.000Z", prices: { VTI: { price: 360, asOf: "2026-12-01" } } };
-    const w = deps({ holdings: { a1: [held("uuid-vti", "VTI")] }, history: { "uuid-vti": new Error("boom") }, cache });
+  it("reports a failed read when getHistory throws", async () => {
+    const w = deps({ holdings: { a1: [held("uuid-vti", "VTI")] }, history: { "uuid-vti": new Error("boom") } });
     const p = await loadPrices(w.d, ["VTI"], {});
-    expect(p.VTI!.source).toBe("cache");
+    expect(p.VTI!.source).toBe("none");
+    expect(p.VTI!.notice).toMatch(/could not be read/);
   });
 
-  it("uses the manual price when getHoldings throws and nothing is cached", async () => {
+  it("uses the manual price when getHoldings throws and no asset is stored", async () => {
     const w = deps({ holdings: { a1: new Error("pending") } });
     const p = await loadPrices(w.d, ["VTI"], { VTI: 300 });
     expect(p.VTI!.source).toBe("manual");
@@ -185,9 +186,9 @@ describe("loadPrices", () => {
     expect(p.VTI!.source).toBe("none");
   });
 
-  it("does not let a cache save failure break pricing", async () => {
+  it("does not let a failed save of the stored assets break pricing", async () => {
     const w = deps({ holdings: { a1: [held("id", "VTI")] }, history: { id: NEWEST_FIRST } });
-    w.d.cache.save = async () => {
+    w.d.assetRefs.save = async () => {
       throw new Error("too large");
     };
     const p = await loadPrices(w.d, ["VTI"], {});
@@ -200,27 +201,28 @@ describe("loadPrices", () => {
     expect(raw.ACME!.assetId).toBe("x1");
     expect(raw.ACME!.status).toBe("live");
   });
-
-  it("prefers the manual price over a stale cache when the symbol is cleanly missing", async () => {
-    const cache: PriceCache = { fetchedAt: "2026-11-01T00:00:00.000Z", prices: { ACME: { price: 1, asOf: "2026-11-01" } } };
-    const w = deps({ holdings: { a1: [] }, cache });
-    const raw = await fetchRawPrices(w.d, ["ACME"]);
-    expect(resolveSymbolPrice(raw.ACME!, 50).source).toBe("manual");
-    expect(resolveSymbolPrice(raw.ACME!, null).source).toBe("cache");
-  });
 });
 
 describe("holdingRoute", () => {
-  const sp = (source: "quote" | "cache" | "manual" | "none", assetId: string | null) =>
+  const sp = (source: "quote" | "manual" | "none", assetId: string | null) =>
     ({ symbol: "ACME", assetId, quotes: [], source, current: { price: 1, source: "quote", asOf: null }, notice: null }) as never;
-  it("links a quoted or cached price to its holding page", () => {
+  it("links a quoted price to its holding page", () => {
     expect(holdingRoute(sp("quote", "asset 1"))).toBe("/holdings/asset%201");
-    expect(holdingRoute(sp("cache", "a1"))).toBe("/holdings/a1");
   });
   it("has no page for a manual price, no price or an unknown asset", () => {
     expect(holdingRoute(sp("manual", "a1"))).toBeNull();
     expect(holdingRoute(sp("none", "a1"))).toBeNull();
     expect(holdingRoute(sp("quote", null))).toBeNull();
     expect(holdingRoute(undefined)).toBeNull();
+  });
+});
+
+describe("PriceService", () => {
+  it("keeps a symbol's last quotes when a later lookup fails", async () => {
+    const world: World = { holdings: { a1: [held("uuid-vti", "VTI")] }, history: { "uuid-vti": NEWEST_FIRST } };
+    const svc = new PriceService(deps(world).d);
+    expect((await svc.refresh(["VTI"], {})).VTI!.current.price).toBe(364.51);
+    world.history = { "uuid-vti": new Error("pending") };
+    expect((await svc.refresh(["VTI"], {})).VTI!.current.price).toBe(364.51);
   });
 });

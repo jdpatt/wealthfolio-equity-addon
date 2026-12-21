@@ -6,6 +6,13 @@ import { describeError } from "./viewModel";
 
 export type AccountOption = HostAccount;
 
+export interface Toasts {
+  success(msg: string): void;
+  error(msg: string): void;
+  info(msg: string): void;
+  warning(msg: string): void;
+}
+
 export interface Runtime {
   repo: EquityRepository;
   today(): ISODate;
@@ -19,6 +26,8 @@ export interface Runtime {
   /** Relabels the sidebar item: "Equity (N)" while N > 0. */
   setAwaiting(n: number): void;
   log(msg: string): void;
+  /** Wealthfolio's toasts, for the outcome of an action. Banners stay for what still needs the owner. */
+  toast: Toasts;
   /** Shares per symbol held in an account, from Wealthfolio's holdings. Read-only. */
   holdings(accountId: string): Promise<{ symbol: string; quantity: number }[]>;
   /** Calls `fn` each time Wealthfolio finishes recalculating the portfolio (e.g. after an activity changes). */

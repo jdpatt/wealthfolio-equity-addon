@@ -10,7 +10,6 @@
     "skipLibCheck": true,
     "resolveJsonModule": true,
     "types": ["react"],
-    "baseUrl": ".",
     "paths": { "equity-core": ["../equity-core/src/index.ts"] }
   },
   "include": ["src", "test"]

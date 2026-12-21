@@ -56,8 +56,6 @@ export function App({ runtime }: { runtime: Runtime }) {
   const [awardDlg, setAwardDlg] = useState<{ open: boolean; award: Award | null }>({ open: false, award: null });
   const [esppDlg, setEsppDlg] = useState<{ open: boolean; offering: EsppOffering | null }>({ open: false, offering: null });
   const [confirm, setConfirm] = useState<Confirm>(null);
-  const [confirmErr, setConfirmErr] = useState<string | null>(null);
-  const [flash, setFlash] = useState<string | null>(null);
   const [hidden, setHiddenState] = useState(() => runtime.hideValues.get());
   const dataRef = useRef<Data | null>(null);
   const today = runtime.today();
@@ -110,18 +108,16 @@ export function App({ runtime }: { runtime: Runtime }) {
     return off;
   }, [runtime, load, refreshPrices]);
 
-  const actions = useMemo(() => createActions(runtime, { load, refreshPrices, saved: setFlash }), [runtime, load, refreshPrices]);
+  const actions = useMemo(() => createActions(runtime, { load, refreshPrices, saved: (m) => runtime.toast.success(m) }), [runtime, load, refreshPrices]);
 
   const open = useMemo<Openers>(
     () => ({
       editAward: (award) => setAwardDlg({ open: true, award }),
       deleteAward: (item) => {
-        setConfirmErr(null);
         setConfirm({ kind: "award", item });
       },
       editOffering: (offering) => setEsppDlg({ open: true, offering }),
       deleteOffering: (item) => {
-        setConfirmErr(null);
         setConfirm({ kind: "offering", item });
       },
     }),
@@ -133,10 +129,10 @@ export function App({ runtime }: { runtime: Runtime }) {
     try {
       if (confirm.kind === "award") await actions.deleteAward(confirm.item.id);
       else await actions.deleteOffering(confirm.item.id);
-      setFlash(confirm.kind === "award" ? `Deleted award ${awardLabel(confirm.item)}.` : `Deleted offering ${confirm.item.symbol}.`);
+      runtime.toast.success(confirm.kind === "award" ? `Deleted award ${awardLabel(confirm.item)}.` : `Deleted offering ${confirm.item.symbol}.`);
       setConfirm(null);
     } catch (e) {
-      setConfirmErr(describeError(e));
+      runtime.toast.error(describeError(e));
     }
   };
 
@@ -235,8 +231,6 @@ export function App({ runtime }: { runtime: Runtime }) {
             <strong>Could not read stored equity data.</strong> {error} Nothing was changed. If the data is damaged, open Settings from the ⋮ menu to import a backup, or use Repair index on its Data tab.
           </Notice>
         ) : null}
-        {flash ? <Notice kind="success">{flash}</Notice> : null}
-        {sync.msg ? <Notice kind={sync.msg.kind}>{sync.msg.text}</Notice> : null}
         {notices.map((p) => (
           <Notice key={p.symbol} kind="warning">
             {p.notice}
@@ -310,7 +304,6 @@ export function App({ runtime }: { runtime: Runtime }) {
                   : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {confirmErr ? <Notice kind="error">{confirmErr}</Notice> : null}
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction

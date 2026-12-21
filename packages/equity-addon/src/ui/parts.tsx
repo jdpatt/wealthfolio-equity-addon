@@ -173,10 +173,13 @@ function HideSoldToggle({ checked, onChange, count }: { checked: boolean; onChan
   );
 }
 
+export const COPIED = "Copied to the clipboard.";
+
+/** Copies `text`; returns `COPIED`, or what to do instead when the clipboard is blocked. */
 export async function copyText(text: string): Promise<string> {
   try {
     await navigator.clipboard.writeText(text);
-    return "Copied to the clipboard.";
+    return COPIED;
   } catch (e1) {
     try {
       const ta = document.createElement("textarea");
@@ -187,7 +190,7 @@ export async function copyText(text: string): Promise<string> {
       ta.select();
       const ok = document.execCommand("copy");
       ta.remove();
-      if (ok) return "Copied to the clipboard.";
+      if (ok) return COPIED;
     } catch {
       /* fall through */
     }

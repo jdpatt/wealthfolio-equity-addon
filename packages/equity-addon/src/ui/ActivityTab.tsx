@@ -91,7 +91,12 @@ export function ActivityTab({ data, sync }: TabProps) {
                     {r.kind === "split" ? "" : `${r.kind === "vest" || r.kind === "purchase" ? "" : "-"}${fmtShares(r.shares)}`}
                   </TableCell>
                   <TableCell className="text-end tabular-nums">{r.price == null ? "" : fmtPrice(r.price)}</TableCell>
-                  <TableCell className={`text-end tabular-nums ${gainClass(r.gain)}`}>{r.gain == null ? "" : fmtCurrency(r.gain)}</TableCell>
+                  {r.kind === "vest" && r.price != null ? (
+                    // Value at vest: shares arriving, not a gain, so it is not colored.
+                    <TableCell className="text-end tabular-nums">{fmtCurrency(r.shares * r.price)}</TableCell>
+                  ) : (
+                    <TableCell className={`text-end tabular-nums ${gainClass(r.gain)}`}>{r.gain == null ? "" : fmtCurrency(r.gain)}</TableCell>
+                  )}
                   <TableCell className="text-xs">
                     <WealthfolioCell r={r} />
                   </TableCell>

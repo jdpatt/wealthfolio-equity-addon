@@ -2,6 +2,13 @@
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.0.1] - Unreleased
+
+### Changed
+- Results of actions (saves, deletes, recording, logging and linking, splits, imports, exports, repair, copy) and their errors show as Wealthfolio toasts instead of banners on the page. Banners stay only for what still needs you, such as missing prices.
+- **Activity**: an RSU vest's Gain column shows the value of the shares received at vest, uncolored, instead of blank.
+- Development dependencies match Wealthfolio 3.14.0: React 19.3, Vite 8, TypeScript 6 and others.
+
 ## [1.0.0] - [RSU and ESPP tracking for Wealthfolio](https://github.com/jdpatt/wealthfolio-equity/releases/tag/v1.0.0)
 
 First stable release. Needs Wealthfolio 3.13.0 or later.

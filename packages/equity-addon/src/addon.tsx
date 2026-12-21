@@ -55,6 +55,7 @@ export const createEnable = (today: () => string = () => localToday()): AddonEna
     bootError: boot.error,
     prices,
     log,
+    toast: ctx.api.toast,
     setAwaiting: setLabel,
     navigate: (route) => ctx.api.navigation.navigate(route),
     hideValues: {

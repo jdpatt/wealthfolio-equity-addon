@@ -2,39 +2,34 @@ import { useState } from "react";
 import { Button, Card, CardContent, Label, Textarea } from "@wealthfolio/ui";
 import { fmtCount } from "../format";
 import { describeError, previewImport, type ImportPreview } from "../viewModel";
-import type { Runtime } from "../runtime";
-import { copyText, Notice, type NoticeKind, SelectField } from "./parts";
+import type { Runtime, Toasts } from "../runtime";
+import { COPIED, copyText, Notice, SelectField } from "./parts";
 import type { Actions } from "./types";
 
 type Mode = "replace" | "merge";
 /** Builds the tax snapshot JSON for a year; null when the records could not be loaded. */
 export type TaxSnapshotFn = ((year: number) => string) | null;
-type Msg = { kind: NoticeKind; text: string } | null;
 
 /** Tax snapshot, JSON export/copy, import with preview, repair index. Buttons are type="button": it lives inside the settings form. */
 export function DataPanel({ runtime, actions, taxSnapshot }: { runtime: Runtime; actions: Actions; taxSnapshot: TaxSnapshotFn }) {
   const [exportText, setExportText] = useState("");
-  const [exportMsg, setExportMsg] = useState<Msg>(null);
   const [importText, setImportText] = useState("");
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [mode, setMode] = useState<Mode>("replace");
   const [armed, setArmed] = useState(false);
-  const [importMsg, setImportMsg] = useState<Msg>(null);
-  const [repairMsg, setRepairMsg] = useState<Msg>(null);
   const [busy, setBusy] = useState(false);
   const thisYear = Number(runtime.today().slice(0, 4));
   const [taxYear, setTaxYear] = useState(String(thisYear));
   const [taxText, setTaxText] = useState("");
-  const [taxMsg, setTaxMsg] = useState<Msg>(null);
 
   const doTaxSnapshot = () => {
     if (!taxSnapshot) return;
     try {
       const text = taxSnapshot(Number(taxYear));
       setTaxText(text);
-      setTaxMsg({ kind: "info", text: `Tax snapshot for ${taxYear} ready.` });
+      runtime.toast.info(`Tax snapshot for ${taxYear} ready.`);
     } catch (e) {
-      setTaxMsg({ kind: "error", text: describeError(e) });
+      runtime.toast.error(describeError(e));
     }
   };
 
@@ -42,9 +37,9 @@ export function DataPanel({ runtime, actions, taxSnapshot }: { runtime: Runtime;
     try {
       const text = await runtime.repo.exportJson();
       setExportText(text);
-      setExportMsg({ kind: "info", text: `Export ready (${fmtCount(text.length)} characters).` });
+      runtime.toast.info(`Export ready (${fmtCount(text.length)} characters).`);
     } catch (e) {
-      setExportMsg({ kind: "error", text: describeError(e) });
+      runtime.toast.error(describeError(e));
     }
   };
 
@@ -53,11 +48,11 @@ export function DataPanel({ runtime, actions, taxSnapshot }: { runtime: Runtime;
     try {
       await runtime.repo.importAll(importText, { mode });
       await actions.reload();
-      setImportMsg({ kind: "success", text: `Imported (${mode}).` });
+      runtime.toast.success(`Imported (${mode}).`);
       setPreview(null);
       setArmed(false);
     } catch (e) {
-      setImportMsg({ kind: "error", text: describeError(e) });
+      runtime.toast.error(describeError(e));
     } finally {
       setBusy(false);
     }
@@ -70,12 +65,11 @@ export function DataPanel({ runtime, actions, taxSnapshot }: { runtime: Runtime;
       const saleYears = Array.from({ length: 14 }, (_, i) => year - 10 + i);
       const r = await runtime.repo.repairIndex({ saleYears });
       await actions.reload();
-      setRepairMsg({
-        kind: "success",
-        text: `Index rebuilt. Awards added ${r.addedAwards.length}, removed ${r.removedAwards.length}; offerings added ${r.addedOfferings.length}, removed ${r.removedOfferings.length}; sale years with data: ${r.saleYears.join(", ") || "none"}.`,
-      });
+      runtime.toast.success(
+        `Index rebuilt. Awards added ${r.addedAwards.length}, removed ${r.removedAwards.length}; offerings added ${r.addedOfferings.length}, removed ${r.removedOfferings.length}; sale years with data: ${r.saleYears.join(", ") || "none"}.`,
+      );
     } catch (e) {
-      setRepairMsg({ kind: "error", text: describeError(e) });
+      runtime.toast.error(describeError(e));
     } finally {
       setBusy(false);
     }
@@ -103,15 +97,14 @@ export function DataPanel({ runtime, actions, taxSnapshot }: { runtime: Runtime;
                 onChange={(v) => {
                   setTaxYear(v);
                   setTaxText("");
-                  setTaxMsg(null);
                 }}
               />
               <Button type="button" onClick={doTaxSnapshot}>
                 Generate snapshot
               </Button>
-              <CopyButton text={taxText} onCopied={setTaxMsg} />
+              <CopyButton text={taxText} toast={runtime.toast} />
             </div>
-            <JsonOutput id="equity-tax-json" label="Tax snapshot JSON" text={taxText} msg={taxMsg} />
+            <JsonOutput id="equity-tax-json" label="Tax snapshot JSON" text={taxText} />
           </>
         ) : (
           <Notice kind="info">Available once your records load.</Notice>
@@ -129,9 +122,9 @@ export function DataPanel({ runtime, actions, taxSnapshot }: { runtime: Runtime;
           <Button type="button" onClick={() => void doExport()}>
             Generate export
           </Button>
-          <CopyButton text={exportText} onCopied={setExportMsg} />
+          <CopyButton text={exportText} toast={runtime.toast} />
         </div>
-        <JsonOutput id="equity-export-json" label="Export JSON" text={exportText} msg={exportMsg} />
+        <JsonOutput id="equity-export-json" label="Export JSON" text={exportText} />
       </section>
 
       <section className="space-y-3" aria-labelledby="data-import">
@@ -161,7 +154,6 @@ export function DataPanel({ runtime, actions, taxSnapshot }: { runtime: Runtime;
           disabled={!importText.trim()}
           onClick={() => {
             setArmed(false);
-            setImportMsg(null);
             setPreview(previewImport(importText));
           }}
         >
@@ -208,7 +200,6 @@ export function DataPanel({ runtime, actions, taxSnapshot }: { runtime: Runtime;
             <Notice kind="error">{preview.error}</Notice>
           )
         ) : null}
-        {importMsg ? <Notice kind={importMsg.kind}>{importMsg.text}</Notice> : null}
       </section>
 
       <section className="border-t pt-5 space-y-3" aria-labelledby="data-repair">
@@ -221,29 +212,25 @@ export function DataPanel({ runtime, actions, taxSnapshot }: { runtime: Runtime;
         <Button type="button" variant="outline" disabled={busy} onClick={() => void doRepair()}>
           Repair index
         </Button>
-        {repairMsg ? <Notice kind={repairMsg.kind}>{repairMsg.text}</Notice> : null}
       </section>
     </div>
   );
 }
 
-function CopyButton({ text, onCopied }: { text: string; onCopied: (m: Msg) => void }) {
+function CopyButton({ text, toast }: { text: string; toast: Toasts }) {
   return (
-    <Button type="button" variant="outline" disabled={!text} onClick={() => void copyText(text).then((t) => onCopied({ kind: "info", text: t }))}>
+    <Button type="button" variant="outline" disabled={!text} onClick={() => void copyText(text).then((t) => (t === COPIED ? toast.success(t) : toast.warning(t)))}>
       Copy
     </Button>
   );
 }
 
-/** Generated JSON, read-only, with the last generate or copy message above it. */
-function JsonOutput({ id, label, text, msg }: { id: string; label: string; text: string; msg: Msg }) {
+/** Generated JSON, read-only. */
+function JsonOutput({ id, label, text }: { id: string; label: string; text: string }) {
   return (
-    <>
-      {msg ? <Notice kind={msg.kind}>{msg.text}</Notice> : null}
-      <div className="space-y-1.5">
-        <Label htmlFor={id}>{label}</Label>
-        <Textarea id={id} readOnly rows={6} className="font-mono text-xs" value={text} />
-      </div>
-    </>
+    <div className="space-y-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      <Textarea id={id} readOnly rows={6} className="font-mono text-xs" value={text} />
+    </div>
   );
 }

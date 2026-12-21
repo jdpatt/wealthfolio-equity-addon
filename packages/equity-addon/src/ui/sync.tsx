@@ -37,7 +37,7 @@ import {
   soldByLot,
 } from "equity-core";
 import { listActivities, toAccountActivity, writableAccounts, writeLotNote, type HostAccount, type HostActivity } from "../activities";
-import { fmtDate, fmtPrice, fmtShares, shown } from "../format";
+import { fmtDate, shown } from "../format";
 import { heldMismatches, LOT_LABEL, lotName, lotsView, outWord, splitDecision, splitLabel, todoItems, type DuePurchase, type LotsView, type SkippedItem, type TodoItem } from "../lotsView";
 import type { Runtime } from "../runtime";
 import { currentPriceFor, describeError, trackedSymbols, needsInput, snoozeVest, type PricingCtx } from "../viewModel";
@@ -54,8 +54,6 @@ type AccountState =
   | { state: "ok"; account: HostAccount }
   | { state: "error"; message: string };
 
-type Msg = { kind: "success" | "error" | "warning"; text: string };
-
 export interface Sync {
   view: LotsView;
   /** null until the account's activities have been read. */
@@ -63,7 +61,6 @@ export interface Sync {
   account: AccountState;
   reading: boolean;
   busy: boolean;
-  msg: Msg | null;
   /** Everything needing the owner, in display order. */
   todos: TodoItem[];
   /** Review list expanded on the Overview. */
@@ -121,7 +118,6 @@ export function useSync(p: {
   const [account, setAccount] = useState<AccountState>({ state: "loading" });
   const [host, setHost] = useState<HostActivity[] | null>(null);
   const [reading, setReading] = useState(false);
-  const [msg, setMsg] = useState<Msg | null>(null);
   const [busy, setBusy] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [confirmLog, setConfirmLog] = useState<DeliveryGroup[] | null>(null);
@@ -188,7 +184,7 @@ export function useSync(p: {
         setHoldings(null);
       }
     } catch (e) {
-      setMsg({ kind: "error", text: `Could not read Wealthfolio activities: ${describeError(e)}` });
+      runtime.toast.error(`Could not read Wealthfolio activities: ${describeError(e)}`);
     } finally {
       setReading(false);
     }
@@ -231,18 +227,17 @@ export function useSync(p: {
 
   const run = useCallback(async (fn: () => Promise<string | null>): Promise<boolean> => {
     setBusy(true);
-    setMsg(null);
     try {
       const done = await fn();
-      if (done) setMsg({ kind: "success", text: done });
+      if (done) runtime.toast.success(done);
       return true;
     } catch (e) {
-      setMsg({ kind: "error", text: describeError(e) });
+      runtime.toast.error(describeError(e));
       return false;
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [runtime]);
 
   // After each read, make the links and note mappings that need no decision (addon records only).
   const autoDone = useRef<string>("");
@@ -308,7 +303,7 @@ export function useSync(p: {
       await read();
       const failed = results.filter((r) => r.error);
       if (failed.length) {
-        setMsg({ kind: "error", text: `Logged ${results.length - failed.length} of ${results.length}. ${failed.map((f) => f.error).join(" ")}` });
+        runtime.toast.error(`Logged ${results.length - failed.length} of ${results.length}. ${failed.map((f) => f.error).join(" ")}`);
         return null;
       }
       return `Logged ${results.length} ${results.length === 1 ? "activity" : "activities"} to ${okAccount.name}.`;
@@ -326,7 +321,7 @@ export function useSync(p: {
    * opens on the tab last used, and the Spending tab ignores the `activity` filter.
    */
   const goToActivity = (id: string) =>
-    runtime.navigate(`/activities?tab=investments&activity=${encodeURIComponent(id)}`).catch((e) => setMsg({ kind: "error", text: `Could not open the transaction: ${describeError(e)}` }));
+    runtime.navigate(`/activities?tab=investments&activity=${encodeURIComponent(id)}`).catch((e) => runtime.toast.error(`Could not open the transaction: ${describeError(e)}`));
   const lotActions = (lot: Lot): MenuAction[] => {
     const sold = new Map<string, { date: ISODate; moved: boolean }>();
     const byHand: SaleEvent[] = [];
@@ -468,7 +463,7 @@ export function useSync(p: {
                 }
               }
               setPick(null);
-              setMsg({ kind: "success", text });
+              runtime.toast.success(text);
             }}
           />
         )}
@@ -485,7 +480,7 @@ export function useSync(p: {
               onSave={async (next) => {
                 await actions.replaceVest(record.award.id, record.vest.id, next);
                 setRecord(null);
-                setMsg({ kind: "success", text: `Recorded the ${fmtDate(record.vest.vestDate)} vest. It now shows under Vested shares on the Awards tab.` });
+                runtime.toast.success(`Recorded the ${fmtDate(record.vest.vestDate)} vest. It now shows under Vested shares on the Awards tab.`);
               }}
             />
           ) : null
@@ -500,7 +495,7 @@ export function useSync(p: {
             onSave={async (next) => {
               await actions.replacePurchase(due.offering.id, next.id, next);
               setDue(null);
-              setMsg({ kind: "success", text: `Recorded the ${fmtDate(next.purchaseDate)} ESPP purchase. Link or log its shares from the review list.` });
+              runtime.toast.success(`Recorded the ${fmtDate(next.purchaseDate)} ESPP purchase. Link or log its shares from the review list.`);
             }}
           />
         )}
@@ -520,7 +515,7 @@ export function useSync(p: {
                 await actions.sellInWealthfolio(okAccount, row);
                 setSellLot(null);
                 await read();
-                setMsg({ kind: "success", text: `Sold ${shown.fmtShares(row.quantity)} ${row.symbol} from the ${fmtDate(sellLot.acquired)} ${lotName(sellLot)} in ${okAccount.name}. You can edit or delete it in Wealthfolio.` });
+                runtime.toast.success(`Sold ${shown.fmtShares(row.quantity)} ${row.symbol} from the ${fmtDate(sellLot.acquired)} ${lotName(sellLot)} in ${okAccount.name}. You can edit or delete it in Wealthfolio.`);
               }}
             />
           ) : null
@@ -536,7 +531,7 @@ export function useSync(p: {
             onSave={async (split) => {
               await actions.applySplit(split);
               setSplitDraft(null);
-              setMsg({ kind: "success", text: `Applied the ${splitLabel(split.ratio)} ${split.symbol} split of ${fmtDate(split.date)}. Undo it in Settings if it was wrong.` });
+              runtime.toast.success(`Applied the ${splitLabel(split.ratio)} ${split.symbol} split of ${fmtDate(split.date)}. Undo it in Settings if it was wrong.`);
             }}
           />
         )}
@@ -552,7 +547,7 @@ export function useSync(p: {
             onSave={async (sale) => {
               await actions.applyLotChanges({ sales: [sale] });
               setHandLot(null);
-              setMsg({ kind: "success", text: `Recorded the ${fmtDate(sale.sellDate)} ${sale.kind === "moved" ? "move" : "sale"} of ${shown.fmtShares(sale.shares)} shares. Nothing changed in Wealthfolio.` });
+              runtime.toast.success(`Recorded the ${fmtDate(sale.sellDate)} ${sale.kind === "moved" ? "move" : "sale"} of ${shown.fmtShares(sale.shares)} shares. Nothing changed in Wealthfolio.`);
             }}
           />
         )}
@@ -600,7 +595,7 @@ export function useSync(p: {
               if (typeof plan === "string") throw new Error(plan);
               await actions.applyLotChanges(plan);
               setHistoryOf(null);
-              setMsg({ kind: "success", text: `Recorded which ${historyItem.symbol} shares were in the account on ${fmtDate(historyItem.start)}. The rest count as sold or moved before then.` });
+              runtime.toast.success(`Recorded which ${historyItem.symbol} shares were in the account on ${fmtDate(historyItem.start)}. The rest count as sold or moved before then.`);
             }}
           />
         )}
@@ -614,7 +609,6 @@ export function useSync(p: {
     account,
     reading,
     busy,
-    msg,
     todos,
     reviewOpen,
     setReviewOpen,
@@ -622,7 +616,7 @@ export function useSync(p: {
     openSettings,
     openAccount: () => {
       if (!okAccount) return;
-      runtime.navigate(`/accounts/${encodeURIComponent(okAccount.id)}`).catch((e) => setMsg({ kind: "error", text: `Could not open ${okAccount.name}: ${describeError(e)}` }));
+      runtime.navigate(`/accounts/${encodeURIComponent(okAccount.id)}`).catch((e) => runtime.toast.error(`Could not open ${okAccount.name}: ${describeError(e)}`));
     },
     openActivity: (activityId) => void goToActivity(activityId),
     recordVest: (award, vest) => setRecord({ award, vest }),

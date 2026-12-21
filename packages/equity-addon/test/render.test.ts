@@ -39,8 +39,7 @@ async function props(): Promise<OverviewProps> {
     { ACME: { symbol: "ACME", assetId: null, quotes: [], status: "missing", lookupFailed: false, currency: null } },
     settings.manualPrices,
   );
-  const runtime = { repo, today: () => TODAY, bootError: null, prices: new PriceService({} as never), listAccounts: async () => [], activities: {} as never, addonId: "equity-comp", setAwaiting: () => {}, log: () => {}, navigate: async () => {}, holdings: async () => [], onPortfolioUpdated: () => () => {}, hideValues: { get: () => false, set: async () => {} } } as Runtime;
-  const noop = async () => {};
+  const runtime = { repo, today: () => TODAY, bootError: null, prices: new PriceService({} as never), listAccounts: async () => [], activities: {} as never, addonId: "equity-comp", setAwaiting: () => {}, log: () => {}, toast: { success: () => {}, error: () => {}, info: () => {}, warning: () => {} }, navigate: async () => {}, holdings: async () => [], onPortfolioUpdated: () => () => {}, hideValues: { get: () => false, set: async () => {} } } as Runtime;
   const open: Openers = { editAward: () => {}, deleteAward: () => {}, editOffering: () => {}, deleteOffering: () => {} };
   const data = { awards, offerings, settings, sales: [] };
   const view = lotsView(data, null, () => null, TODAY);
@@ -51,7 +50,6 @@ async function props(): Promise<OverviewProps> {
     account: { state: "none" },
     reading: false,
     busy: false,
-    msg: null,
     todos: todoItems(view, needsInput(awards, TODAY), "Choose the account your vested and ESPP shares arrive in."),
     reviewOpen: true,
     setReviewOpen: noopFn,
@@ -180,6 +178,11 @@ describe("tab render smoke", () => {
     expect(out).toContain('aria-label="Equity activity"');
     expect(out).toContain("RSU vest");
     expect(out).toContain("Moved out");
+    // A vest's Gain cell shows its value at vest, uncolored.
+    const vestRow = out.split("<tr").find((r) => r.includes("RSU vest"))!;
+    const gainCell = vestRow.split("<td").at(-2)!;
+    expect(gainCell).toMatch(/\$[\d,]+\.\d{2}/);
+    expect(gainCell).not.toMatch(/text-success|text-destructive/);
   });
 
   it("ESPP: purchases table with status badges, and no sell-now-vs-wait panel", async () => {

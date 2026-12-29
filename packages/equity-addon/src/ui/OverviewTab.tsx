@@ -26,10 +26,10 @@ import {
   type VestIncomeYear,
 } from "../viewModel";
 import { FutureVesting } from "./FutureVesting";
-import { CardHeading, Legend, Notice, Swatch, TOOLTIP_BOX } from "./parts";
+import { CardHeading, Legend, Notice, Swatch } from "./parts";
 import { ReviewBanner, ReviewPanel } from "./ReviewPanel";
 import type { OverviewProps } from "./types";
-import { EVENT, EventLetter, ValuePopover } from "./ValuePopover";
+import { ChartPopover, EVENT, EventLetter, ValuePopover } from "./ValuePopover";
 
 const OWNED_COLOR = "var(--chart-1)";
 const UNVESTED_COLOR = "var(--chart-2)";
@@ -129,8 +129,8 @@ function EquityToday({ position, routeOf, navigate, side }: { position: EquityPo
   const byValue = total.value != null && total.value > 0;
   const measure = (l: { shares: number; value: number | null }) => (byValue ? (l.value ?? 0) : l.shares);
   const slices = [
-    { name: "Owned", value: measure(owned), color: OWNED_COLOR },
-    { name: "Unvested", value: measure(unvested), color: UNVESTED_COLOR },
+    { name: "Owned", line: owned, value: measure(owned), color: OWNED_COLOR },
+    { name: "Unvested", line: unvested, value: measure(unvested), color: UNVESTED_COLOR },
   ];
   const sum = slices.reduce((a, s) => a + s.value, 0);
   const pct = (v: number) => (sum > 0 ? `${((v / sum) * 100).toFixed(1)}%` : "0.0%");
@@ -156,6 +156,18 @@ function EquityToday({ position, routeOf, navigate, side }: { position: EquityPo
                     <Cell key={i} fill={s.color} />
                   ))}
                 </Pie>
+                {/* Above the total in the donut's hole, which comes later in the page. */}
+                <Tooltip
+                  wrapperStyle={{ zIndex: 1 }}
+                  content={({ active, payload }) => {
+                    const s = active ? slices.find((x) => x.name === payload?.[0]?.name) : undefined;
+                    return s ? (
+                      <ChartPopover title={s.name} value={s.line.value}>
+                        <div className="tabular-nums">{fmtShares(s.line.shares)} shares</div>
+                      </ChartPopover>
+                    ) : null;
+                  }}
+                />
               </PieChart>
             </ResponsiveContainer>
             <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
@@ -368,10 +380,10 @@ function VestIncomePanel({ years, thisYear, leave }: { years: readonly VestIncom
   const anyAfterLeave = years.some((y) => y.afterLeave > 0);
   const leaveYear = leave ? Number(leave.slice(0, 4)) : null;
   const showLeave = leaveYear != null && years.some((y) => y.year === leaveYear) && anyAfterLeave;
-  const legend = [
+  const legend: { key: "recorded" | "estimated" | "afterLeave"; label: string; color: string }[] = [
     { key: "recorded", label: "Recorded", color: OWNED_COLOR },
     { key: "estimated", label: "Estimated", color: UNVESTED_COLOR },
-    ...(anyAfterLeave ? [{ key: "afterLeave", label: "After leave date", color: LEAVE_FILL }] : []),
+    ...(anyAfterLeave ? [{ key: "afterLeave" as const, label: "After leave date", color: LEAVE_FILL }] : []),
   ];
   return (
     <section className="space-y-3" aria-label="Vest income by year">
@@ -395,16 +407,23 @@ function VestIncomePanel({ years, thisYear, leave }: { years: readonly VestIncom
                 const y = active ? (payload?.[0]?.payload as VestIncomeYear | undefined) : undefined;
                 if (!y) return null;
                 return (
-                  <div className={TOOLTIP_BOX}>
-                    <div className="font-medium">{y.year}</div>
-                    <div className="tabular-nums">Recorded {fmtCurrency(y.recorded)}</div>
-                    <div className="tabular-nums">Estimated {fmtCurrency(y.estimated)}</div>
-                    {y.afterLeave ? <div className="tabular-nums">After leave date {fmtCurrency(y.afterLeave)}</div> : null}
-                    <div className="text-muted-foreground">
+                  <ChartPopover title={y.year} value={y.recorded + y.estimated}>
+                    <div>
                       {y.vests} vest{y.vests === 1 ? "" : "s"}
                       {y.unpriced ? `, ${y.unpriced} without a price` : ""}
                     </div>
-                  </div>
+                    <ul className="grid gap-0.5 border-t pt-1">
+                      {legend.map((l) =>
+                        y[l.key] ? (
+                          <li key={l.key} className="flex items-center gap-1.5">
+                            <Swatch color={l.color} />
+                            <span>{l.label}</span>
+                            <span className="text-muted-foreground ms-auto ps-2 tabular-nums">{fmtCurrency(y[l.key])}</span>
+                          </li>
+                        ) : null,
+                      )}
+                    </ul>
+                  </ChartPopover>
                 );
               }}
             />

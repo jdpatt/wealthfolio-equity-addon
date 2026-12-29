@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { fmtCurrency, fmtDate, fmtShares } from "../format";
 import type { ValueEvent, ValueEventKind, ValueHolding } from "../viewModel";
 import { TOOLTIP_BOX } from "./parts";
@@ -19,12 +20,21 @@ export function EventLetter({ kind, small }: { kind: ValueEventKind; small?: boo
   );
 }
 
+/** Layout shared by the chart popovers: a muted title, the amount in bold, then the details. */
+export function ChartPopover({ title, value, children }: { title: ReactNode; value: number | null; children?: ReactNode }) {
+  return (
+    <div className={`${TOOLTIP_BOX} grid gap-1`}>
+      <div className="text-muted-foreground">{title}</div>
+      <div className="text-base font-bold tabular-nums">{fmtCurrency(value)}</div>
+      {children}
+    </div>
+  );
+}
+
 /** Popover of the value over time and future vesting charts: date, value and shares, then the price and events where given. */
 export function ValuePopover({ date, value, shares, holdings = [], events = [] }: { date: string; value: number | null; shares: number; holdings?: readonly ValueHolding[]; events?: readonly ValueEvent[] }) {
   return (
-    <div className={`${TOOLTIP_BOX} grid gap-1`}>
-      <div className="text-muted-foreground">{fmtDate(date)}</div>
-      <div className="text-base font-bold tabular-nums">{fmtCurrency(value)}</div>
+    <ChartPopover title={fmtDate(date)} value={value}>
       <div className="tabular-nums">
         {fmtShares(shares)} shares
         {holdings.length === 1 ? ` @ ${fmtCurrency(holdings[0]!.close)}` : null}
@@ -52,6 +62,6 @@ export function ValuePopover({ date, value, shares, holdings = [], events = [] }
           ))}
         </ul>
       ) : null}
-    </div>
+    </ChartPopover>
   );
 }

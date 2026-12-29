@@ -379,20 +379,21 @@ describe("ownedValueHistory", () => {
         date: "2026-10-30", // 78 vested + 10 + 5 ESPP, at 40
         shares: 93,
         value: 3720,
+        holdings: [{ symbol: "ACME", shares: 93, close: 40 }],
         events: [
           { kind: "purchase", symbol: "ACME", date: "2025-04-30", shares: 5 },
           { kind: "vest", symbol: "ACME", date: "2026-03-01", shares: 78 },
           { kind: "purchase", symbol: "ACME", date: "2026-04-30", shares: 10 },
         ],
       },
-      { date: "2026-11-30", shares: 65, value: 2860, events: [{ kind: "sale", symbol: "ACME", date: "2026-11-15", shares: 28 }] }, // at 44
+      { date: "2026-11-30", shares: 65, value: 2860, holdings: [{ symbol: "ACME", shares: 65, close: 44 }], events: [{ kind: "sale", symbol: "ACME", date: "2026-11-15", shares: 28 }] }, // at 44
     ]);
     expect(h.unpriced).toEqual([]);
   });
   it("starts at the first acquisition and leaves out symbols without quote history", () => {
     const late = mkAward({ id: "late", vests: [confirmed("z", "2026-11-01", 10, 0)] });
     const h = ownedValueHistory([late, { ...awardA, symbol: "NOPE" }], [], [], prices);
-    expect(h.points).toEqual([{ date: "2026-11-30", shares: 10, value: 440, events: [{ kind: "vest", symbol: "ACME", date: "2026-11-01", shares: 10 }] }]);
+    expect(h.points).toEqual([{ date: "2026-11-30", shares: 10, value: 440, holdings: [{ symbol: "ACME", shares: 10, close: 44 }], events: [{ kind: "vest", symbol: "ACME", date: "2026-11-01", shares: 10 }] }]);
     expect(h.unpriced).toEqual(["NOPE"]);
   });
   it("marks no sell-to-cover or pre-tracking sales, but still subtracts them", () => {
@@ -403,6 +404,20 @@ describe("ownedValueHistory", () => {
       { id: "b", sourceType: "rsu", sourceId: v.id, sellDate: "2026-10-01", shares: 2, sellPrice: 0, beforeTracking: true },
     ], prices);
     expect(h.points[0]).toMatchObject({ shares: 5, events: [{ kind: "vest", shares: 10 }] });
+  });
+  it("lists each symbol's close, keeping one sold out only on the point of its sale", () => {
+    const a = confirmed("a", "2026-10-01", 10, 0);
+    const other = mkAward({ id: "other", symbol: "OTHR", vests: [confirmed("o", "2026-10-01", 4, 0)] });
+    const quotes = [{ date: "2026-10-30", close: 7 }, { date: "2026-11-30", close: 8 }, { date: "2026-12-01", close: 9 }];
+    const h = ownedValueHistory([mkAward({ id: "acme", vests: [a] }), other], [], [{ id: "s", sourceType: "rsu", sourceId: a.id, sellDate: "2026-11-15", shares: 10, sellPrice: 50 }], {
+      ...prices,
+      OTHR: { ...prices.ACME!, quotes },
+    });
+    expect(h.points.map((p) => p.holdings)).toEqual([
+      [{ symbol: "ACME", shares: 10, close: 40 }, { symbol: "OTHR", shares: 4, close: 7 }],
+      [{ symbol: "ACME", shares: 0, close: 44 }, { symbol: "OTHR", shares: 4, close: 8 }],
+      [{ symbol: "OTHR", shares: 4, close: 9 }],
+    ]);
   });
   it("is empty with nothing owned", () => {
     expect(ownedValueHistory([awardB], [], [], prices)).toEqual({ points: [], unpriced: [] });

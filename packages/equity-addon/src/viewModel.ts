@@ -710,12 +710,22 @@ export interface ValueEvent {
   shares: number;
 }
 
+/** One symbol's part of a `ValuePoint`. */
+export interface ValueHolding {
+  symbol: string;
+  shares: number;
+  /** Latest close on or before the point's date; null before the symbol's first quote. */
+  close: number | null;
+}
+
 export interface ValuePoint {
   date: ISODate;
   /** Owned shares at the end of `date`. */
   shares: number;
   /** Their market value at each symbol's latest close on or before `date`. */
   value: number;
+  /** The symbols held at the end of `date`, plus any with an event on this point (sold out that day). */
+  holdings: ValueHolding[];
   /** Vests, ESPP purchases, sales and moves since the previous point (sell-to-cover and pre-tracking sales left out). */
   events: ValueEvent[];
 }
@@ -743,11 +753,11 @@ export function ownedValueHistory(
     if (sym) add(sym, s.sellDate, -s.shares, s.cover || s.beforeTracking ? null : s.kind === "moved" ? "moved" : "sale");
   }
   const unpriced: string[] = [];
-  const series: { deltas: Delta[]; quotes: readonly { date: ISODate; close: number }[]; d: number; q: number; held: number; close: number | null }[] = [];
+  const series: { symbol: string; deltas: Delta[]; quotes: readonly { date: ISODate; close: number }[]; d: number; q: number; held: number; close: number | null }[] = [];
   for (const [sym, ds] of deltas) {
     const quotes = priceFor(prices, sym)?.quotes ?? [];
     if (!quotes.length) unpriced.push(sym);
-    else series.push({ deltas: ds.sort((a, b) => compareStrings(a.date, b.date)), quotes, d: 0, q: 0, held: 0, close: null });
+    else series.push({ symbol: sym, deltas: ds.sort((a, b) => compareStrings(a.date, b.date)), quotes, d: 0, q: 0, held: 0, close: null });
   }
   if (!series.length) return { points: [], unpriced: unpriced.sort() };
   const start = series.reduce((m, s) => (s.deltas[0]!.date < m ? s.deltas[0]!.date : m), series[0]!.deltas[0]!.date);
@@ -756,8 +766,10 @@ export function ownedValueHistory(
   for (const date of dates) {
     let shares = 0;
     let value = 0;
+    const holdings: ValueHolding[] = [];
     const events: ValueEvent[] = [];
     for (const s of series) {
+      const eventsBefore = events.length;
       for (; s.d < s.deltas.length && s.deltas[s.d]!.date <= date; s.d++) {
         const delta = s.deltas[s.d]!;
         s.held += delta.shares;
@@ -767,8 +779,9 @@ export function ownedValueHistory(
       const held = Math.max(0, s.held);
       shares += held;
       if (s.close != null) value += held * s.close;
+      if (held > 0 || events.length > eventsBefore) holdings.push({ symbol: s.symbol, shares: roundTo(held, 4), close: s.close });
     }
-    points.push({ date, shares: roundTo(shares, 4), value: roundMoney(value), events });
+    points.push({ date, shares: roundTo(shares, 4), value: roundMoney(value), holdings, events });
   }
   return { points, unpriced: unpriced.sort() };
 }

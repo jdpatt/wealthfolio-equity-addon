@@ -29,6 +29,7 @@ import { FutureVesting } from "./FutureVesting";
 import { CardHeading, Legend, Notice, Swatch, TOOLTIP_BOX } from "./parts";
 import { ReviewBanner, ReviewPanel } from "./ReviewPanel";
 import type { OverviewProps } from "./types";
+import { EVENT, EventLetter, ValuePopover } from "./ValuePopover";
 
 const OWNED_COLOR = "var(--chart-1)";
 const UNVESTED_COLOR = "var(--chart-2)";
@@ -257,13 +258,6 @@ function NextVestCard({ next }: { next: ReturnType<typeof nextVest> }) {
 }
 
 const PAST_RANGE_ITEMS = CHART_RANGES.map((r) => ({ value: r, label: r, "aria-label": r === "All" ? "All time" : `Past ${r}` }));
-/** Letters and colours like Wealthfolio's activity markers (B buy, S sell, T transfer). */
-const EVENT: Record<ValueEventKind, { label: string; letter: string; fill: string; text: string }> = {
-  vest: { label: "RSU vest", letter: "V", fill: "var(--success)", text: "var(--success-foreground)" },
-  purchase: { label: "ESPP purchase", letter: "P", fill: "var(--info)", text: "var(--info-foreground)" },
-  sale: { label: "Sale", letter: "S", fill: "var(--destructive)", text: "var(--destructive-foreground)" },
-  moved: { label: "Moved out", letter: "T", fill: "var(--primary)", text: "var(--primary-foreground)" },
-};
 
 /** Wealthfolio's history-chart marker: a faint halo, a filled circle and a bold letter. */
 function EventMarker({ cx, cy, kind }: { cx?: number | string; cy?: number | string; kind: ValueEventKind }) {
@@ -276,15 +270,6 @@ function EventMarker({ cx, cy, kind }: { cx?: number | string; cy?: number | str
         {e.letter}
       </text>
     </g>
-  );
-}
-
-function EventLetter({ kind, small }: { kind: ValueEventKind; small?: boolean }) {
-  const e = EVENT[kind];
-  return (
-    <span className={`inline-flex shrink-0 items-center justify-center rounded-full font-bold ${small ? "size-3.5 text-[8px]" : "size-4 text-[10px]"}`} style={{ backgroundColor: e.fill, color: e.text }} aria-hidden="true">
-      {e.letter}
-    </span>
   );
 }
 
@@ -347,30 +332,7 @@ function ValueHistoryCard({ points, unpriced, today }: { points: readonly ValueP
                 <Tooltip
                   content={({ active, payload }) => {
                     const p = active ? (payload?.[0]?.payload as ValuePoint | undefined) : undefined;
-                    if (!p) return null;
-                    return (
-                      <div className={`${TOOLTIP_BOX} grid gap-1`}>
-                        <div className="text-muted-foreground">{fmtDate(p.date)}</div>
-                        <div className="text-base font-bold tabular-nums">{fmtCurrency(p.value)}</div>
-                        <div className="tabular-nums">{fmtShares(p.shares)} shares</div>
-                        {p.events.length ? (
-                          <ul className="grid gap-0.5 border-t pt-1">
-                            {p.events.map((e, i) => (
-                              <li key={i} className="flex items-center gap-1.5">
-                                <EventLetter kind={e.kind} small />
-                                <span>
-                                  {EVENT[e.kind].label} {fmtDate(e.date)}
-                                </span>
-                                <span className="text-muted-foreground ms-auto ps-2 tabular-nums">
-                                  {e.kind === "sale" || e.kind === "moved" ? "−" : "+"}
-                                  {fmtShares(e.shares)} {e.symbol}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        ) : null}
-                      </div>
-                    );
+                    return p ? <ValuePopover {...p} /> : null;
                   }}
                 />
                 <Area type="monotone" dataKey="value" stroke="var(--gain)" fill="url(#equity-owned-value-fill)" fillOpacity={1} isAnimationActive={false} />

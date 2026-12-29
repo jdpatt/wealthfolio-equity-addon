@@ -5,6 +5,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.0.1] - Unreleased
 
 ### Changed
+- **Overview**: the value over time popover shows the share price that day next to the shares owned. The future vesting popover has the same layout.
 - Results of actions (saves, deletes, recording, logging and linking, splits, imports, exports, repair, copy) and their errors show as Wealthfolio toasts instead of banners on the page. Banners stay only for what still needs you, such as missing prices.
 - **Activity**: an RSU vest's Gain column shows the value of the shares received at vest, uncolored, instead of blank.
 - Development dependencies match Wealthfolio 3.14.0: React 19.3, Vite 8, TypeScript 6 and others.

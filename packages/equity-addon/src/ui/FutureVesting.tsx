@@ -4,7 +4,8 @@ import { AnimatedToggleGroup, Card, CardContent } from "@wealthfolio/ui";
 import { addDays, daysBetween } from "equity-core";
 import { valuesHidden, fmtCurrency, fmtCurrency0, fmtDate, fmtMonthShort, fmtShares } from "../format";
 import { CHART_RANGES, cumulativeSeries, type ChartRange, type UnvestedRow } from "../viewModel";
-import { CardHeading, Notice, TOOLTIP_BOX } from "./parts";
+import { CardHeading, Notice } from "./parts";
+import { ValuePopover } from "./ValuePopover";
 
 type Mode = "shares" | "value";
 
@@ -17,7 +18,6 @@ const MODE_ITEMS: { value: Mode; label: string }[] = [
 // The chart's x axis is days since 1970-01-01, so the time scale spaces vests by date.
 const EPOCH = "1970-01-01";
 const dayNumber = (iso: string) => daysBetween(EPOCH, iso);
-const shortDate = (n: number) => fmtDate(addDays(EPOCH, n));
 const axisDate = (n: number) => fmtMonthShort(addDays(EPOCH, n).slice(0, 7));
 
 export function FutureVesting({ rows, today, excluded, hidden, leave }: { rows: readonly UnvestedRow[]; today: string; excluded: number; hidden: readonly UnvestedRow[]; leave: string | null }) {
@@ -68,14 +68,8 @@ export function FutureVesting({ rows, today, excluded, hidden, leave }: { rows: 
                   cursor={{ stroke: "var(--border)" }}
                   content={({ active, payload }) => {
                     const p = active ? (payload?.[0]?.payload as (typeof series)[number] | undefined) : undefined;
-                    if (!p) return null;
-                    return (
-                      <div className={TOOLTIP_BOX}>
-                        <div className="font-medium">{shortDate(p.t)}</div>
-                        <div className="tabular-nums">{fmtShares(p.shares)} shares</div>
-                        <div className="tabular-nums">{fmtCurrency(p.value)}</div>
-                      </div>
-                    );
+                    // No value when a symbol has no price, as in the card's heading.
+                    return p ? <ValuePopover date={p.date} value={totalValue == null ? null : p.value} shares={p.shares} /> : null;
                   }}
                 />
                 {shadeFrom != null ? <ReferenceArea x1={shadeFrom} x2={series[series.length - 1]!.t} fill="var(--warning)" fillOpacity={0.18} stroke="none" ifOverflow="hidden" /> : null}

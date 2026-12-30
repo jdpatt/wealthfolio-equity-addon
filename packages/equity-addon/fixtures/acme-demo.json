@@ -27,8 +27,7 @@
       "ACME": 45
     },
     "defaultAccountId": null,
-    "esppLookback": true,
-    "esppRefundOnLeave": false
+    "esppLookback": true
   },
   "awards": [
     {

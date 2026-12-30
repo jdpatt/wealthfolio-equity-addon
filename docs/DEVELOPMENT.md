@@ -4,12 +4,13 @@
 
 | Path | Contents |
 |---|---|
-| `packages/equity-core/` | Framework-free calculations and storage. No SDK, no React. Dates, model, pricing, RSU, ESPP, lots and sales, splits, leave date, vest scan, tax snapshot, repository. |
+| `packages/equity-core/` | Framework-free calculations and storage. No SDK, no React. Dates, model, pricing, RSU, ESPP, lots and sales, splits, leave date, plans, vest scan, tax snapshot, repository. |
 | `packages/equity-addon/` | The Wealthfolio addon `equity-comp`: manifest, boot, runtime, price and activity adapters, view models, React UI. |
 | `packages/equity-addon/src/viewModel.ts` | Pure functions that turn stored data into rows, forms and chart series, and validate forms. |
 | `packages/equity-addon/src/lotsView.ts` | Pure functions that match lots to Wealthfolio activities and build the review list. |
+| `packages/equity-addon/src/accountViews.ts` | Runs that matching once per equity account and joins the results. |
 | `packages/equity-addon/src/store.ts` | The actions that write to storage, used by the UI. |
-| `packages/equity-addon/src/ui/` | Tabs, dialogs and shared parts (`parts.tsx`). `sync.tsx` reads the equity account and owns the review-list dialogs (`syncDialogs.tsx`). |
+| `packages/equity-addon/src/ui/` | Tabs, dialogs and shared parts (`parts.tsx`). `sync.tsx` reads the equity accounts and owns the review-list dialogs (`syncDialogs.tsx`). |
 | `packages/equity-addon/fixtures/` | Synthetic import files. |
 | `packages/equity-addon/scripts/build.mjs` | Bundles the addon and writes the zip. |
 | `docs/MODEL.md` | The calculation model. |

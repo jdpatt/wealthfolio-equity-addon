@@ -24,7 +24,7 @@ export function LotStatus({ row, sync }: { row: LotRow; sync: Sync }) {
   const dates = (moved: boolean) => [...new Set(sales.filter((s) => !s.beforeTracking && (s.kind === "moved") === moved).map((s) => `${fmtDate(s.sellDate)}${s.cover ? " (to cover tax)" : s.activityId ? "" : " (by hand)"}`))];
   const soldOn = dates(false);
   const movedOn = dates(true);
-  const missing = !row.inWealthfolio && !row.lot.notTracked && !sync.view.preHistory.has(row.lot.key) && sync.activities != null;
+  const missing = !row.inWealthfolio && !row.lot.notTracked && !sync.view.preHistory.has(row.lot.key) && !sync.view.unread.has(row.lot.key);
   return (
     <div className="flex flex-col items-start gap-1">
       <span className="inline-flex items-center gap-1">

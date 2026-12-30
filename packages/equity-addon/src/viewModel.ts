@@ -4,6 +4,7 @@
  */
 import {
   addDays,
+  DEFAULT_PLAN_ID,
   daysBetween,
   EquityStorageError,
   EXPORT_FORMAT,
@@ -14,6 +15,7 @@ import {
   forecastVest,
   forecastVestEvent,
   heldByLot,
+  planOf,
   lotKey,
   lotsFromData,
   isIsoDate,
@@ -27,6 +29,7 @@ import {
   vestShares,
   vestSharesWithheld,
   type Award,
+  type EquityPlan,
   type EsppOffering,
   type EsppPurchase,
   type FmvResult,
@@ -190,6 +193,16 @@ export function currencyFor(symbol: string, ctx: Pick<PricingCtx, "prices" | "se
 export const trackedSymbols = (data: { awards: readonly Award[]; offerings: readonly EsppOffering[] }): string[] =>
   [...new Set([...data.awards.map((a) => a.symbol), ...data.offerings.map((o) => o.symbol)])].sort();
 
+/** The symbols of each plan's awards and offerings, by plan id; plans without any are missing. */
+export function symbolsByPlan(data: { awards: readonly Award[]; offerings: readonly EsppOffering[]; settings: Settings }): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const r of [...data.awards, ...data.offerings]) {
+    const list = (out[planOf(r, data.settings).id] ??= []);
+    if (!list.includes(r.symbol)) list.push(r.symbol);
+  }
+  return out;
+}
+
 /**
  * The currencies of the tracked symbols, most used first (ties by code). Amounts are shown in the first; more
  * than one means totals add amounts in different currencies, which the Overview points out.
@@ -206,8 +219,8 @@ export function trackedCurrencies(
   return [...count.entries()].sort((a, b) => b[1] - a[1] || compareStrings(a[0], b[0])).map(([c]) => c);
 }
 
-/** The award's withholding split in effect: its overrides, else the global buckets. */
-export const withholdingFor = (award: Award, s: Settings): WithholdingSplit => effectiveWithholding(s.withholding, award.withholding);
+/** The award's withholding split in effect: its overrides, else its plan's buckets. */
+export const withholdingFor = (award: Award, s: Settings): WithholdingSplit => effectiveWithholding(planOf(award, s).withholding, award.withholding);
 /** The award's withholding election: the sum of its split. */
 export const electionFor = (award: Award, s: Settings): number => withholdingTotalPct(withholdingFor(award, s));
 
@@ -226,11 +239,12 @@ export const withholdingText = (w: Partial<WithholdingSplit> | undefined): Withh
   socialPct: numText(w?.socialPct),
 });
 
-/** The total of the bucket fields as typed, or a dash while one isn't a number. */
-export function electionText(t: WithholdingText): string {
-  const r = parseWithholding(t, WITHHOLDING_BUCKETS.map(({ key }) => ({ key, name: key })), false);
-  return r.value ? `${withholdingTotalPct(r.value)}%` : "-";
-}
+/** Bucket fields moved to another plan: those at the old plan's percent take the new one's; edited ones stay. */
+export const withholdingForPlan = (t: WithholdingText, from: WithholdingSplit, to: WithholdingSplit): WithholdingText => {
+  const next = { ...t };
+  for (const { key } of WITHHOLDING_BUCKETS) if (parseNumber(t[key]) === from[key]) next[key] = numText(to[key]);
+  return next;
+};
 
 /**
  * Parses the bucket fields. `blankAllowed`: a blank bucket is left out (an award override); otherwise every
@@ -264,7 +278,7 @@ export interface VestRow {
 export function vestRow(award: Award, vest: VestEvent, ctx: PricingCtx): VestRow {
   if (vest.status === "confirmed") return { fmv: vestFmv(vest), fmvSource: "actual", withheld: vestSharesWithheld(vest) };
   const f = fmvFor(award.symbol, vest.vestDate, ctx);
-  return { fmv: f.fmv, fmvSource: f.source, withheld: forecastVest(vest.shares, f.fmv ?? 0, electionFor(award, ctx.settings), ctx.settings.roundingRule).sharesWithheld };
+  return { fmv: f.fmv, fmvSource: f.source, withheld: forecastVest(vest.shares, f.fmv ?? 0, electionFor(award, ctx.settings), planOf(award, ctx.settings).roundingRule).sharesWithheld };
 }
 
 // ------------------------------------------------------------------ prompt (snooze)
@@ -381,13 +395,12 @@ export const VEST_INCOME_PAST_YEARS = 2;
  */
 export function vestIncomeByYear(awards: readonly Award[], ctx: PricingCtx): VestIncomeYear[] {
   const byYear = new Map<number, VestIncomeYear>();
-  const leave = ctx.settings.leaveDate;
   const firstYear = yearOf(ctx.today) - VEST_INCOME_PAST_YEARS;
   for (const award of awards) {
     for (const v of award.vests) {
       if (v.status === "skipped" || yearOf(v.vestDate) < firstYear) continue;
       const recorded = v.status === "confirmed";
-      const afterLeave = !recorded && isAfterLeave(v.vestDate, leave);
+      const afterLeave = !recorded && isAfterLeave(v.vestDate, ctx.settings.leaveDate);
       const year = yearOf(v.vestDate);
       const y = byYear.get(year) ?? { year, recorded: 0, estimated: 0, afterLeave: 0, vests: 0, unpriced: 0 };
       y.vests++;
@@ -819,12 +832,11 @@ export interface EsppRow {
 /** Non-skipped purchases, newest purchase first. Expected ones after the leave date are kept and flagged. */
 export function esppRows(offerings: readonly EsppOffering[], ctx: PricingCtx): EsppRow[] {
   const rows: EsppRow[] = [];
-  const leave = ctx.settings.leaveDate;
   for (const o of offerings) {
     const price = currentPriceFor(o.symbol, ctx);
     for (const p of o.purchases) {
       if (p.status === "skipped") continue;
-      const afterLeave = p.status === "forecast" && isAfterLeave(p.purchaseDate, leave);
+      const afterLeave = p.status === "forecast" && isAfterLeave(p.purchaseDate, ctx.settings.leaveDate);
       const qd = ctx.settings.taxRules === "us" ? esppQualifyingDate(o.offeringDate, p.purchaseDate) : null;
       const currentValue = price == null ? null : roundMoney(p.shares * price);
       rows.push({
@@ -851,6 +863,7 @@ export interface AwardFormRow {
 }
 export interface AwardForm {
   id: string | null;
+  planId: string;
   /** Optional human-facing award number ("Award ID"). */
   awardNumber: string;
   symbol: string;
@@ -859,23 +872,54 @@ export interface AwardForm {
   notes: string;
   /** Info only: what the vest FMV is based on. */
   fmvBasis: string;
-  /** Per-bucket override; a blank bucket uses the global one. */
+  /** The split in effect. A bucket left at the plan's percent, or blank, follows the plan. */
   withholding: WithholdingText;
   rows: AwardFormRow[];
 }
 
-export const emptyAwardForm = (): AwardForm => ({ id: null, awardNumber: "", symbol: "", grantDate: "", totalShares: "", notes: "", fmvBasis: "", withholding: withholdingText(undefined), rows: [] });
+/** What a new award or offering of a plan starts with. */
+export interface PlanDefaults {
+  symbol: string;
+  discountPct: string;
+  lookback: boolean;
+}
 
-export function awardToForm(a: Award): AwardForm {
+/**
+ * Defaults for a plan: its lookback default, its symbol (when not set, that of its latest award or offering) and the
+ * discount of its latest offering (else 15%).
+ */
+export function planDefaults(planId: string, data: { awards: readonly Award[]; offerings: readonly EsppOffering[]; settings: Settings }): PlanDefaults {
+  const plan = planOf({ planId }, data.settings);
+  const newest = <T,>(items: readonly T[], date: (x: T) => ISODate): T | undefined => [...items].sort((a, b) => compareStrings(date(b), date(a)))[0];
+  const own = <T extends { planId?: string }>(items: readonly T[]) => items.filter((x) => planOf(x, data.settings) === plan);
+  const offerings = own(data.offerings);
+  const last = newest(offerings, (o) => o.offeringDate);
+  const symbols = [...own(data.awards).map((a) => ({ symbol: a.symbol, date: a.grantDate })), ...offerings.map((o) => ({ symbol: o.symbol, date: o.offeringDate }))];
+  return { symbol: plan.symbol || (newest(symbols, (x) => x.date)?.symbol ?? ""), discountPct: last ? String(last.discountPct) : "15", lookback: plan.esppLookback };
+}
+
+/** A new record's form moved to another plan: fields still at the old plan's defaults take the new one's; edited ones stay. */
+export function switchPlan<F extends { planId: string } & Partial<PlanDefaults>>(form: F, planId: string, defaults: (planId: string) => PlanDefaults): F {
+  const from = defaults(form.planId);
+  const to = defaults(planId);
+  const next = { ...form, planId };
+  for (const k of ["symbol", "discountPct", "lookback"] as const) if (k in form && form[k] === from[k]) Object.assign(next, { [k]: to[k] });
+  return next;
+}
+
+export const emptyAwardForm = (symbol = "", withholding?: WithholdingSplit): AwardForm => ({ id: null, planId: DEFAULT_PLAN_ID, awardNumber: "", symbol, grantDate: "", totalShares: "", notes: "", fmvBasis: "", withholding: withholdingText(withholding), rows: [] });
+
+export function awardToForm(a: Award, settings: Settings): AwardForm {
   return {
     id: a.id,
+    planId: a.planId ?? DEFAULT_PLAN_ID,
     awardNumber: a.awardNumber ?? "",
     symbol: a.symbol,
     grantDate: a.grantDate,
     totalShares: String(a.totalShares),
     notes: a.notes,
     fmvBasis: a.fmvBasis ?? "",
-    withholding: withholdingText(a.withholding),
+    withholding: withholdingText(withholdingFor(a, settings)),
     rows: a.vests.map((v) => ({ id: v.id, vestDate: v.vestDate, shares: String(v.shares) })),
   };
 }
@@ -892,13 +936,16 @@ export function formToAward(form: AwardForm, existing: Award | null, ctx: Pricin
   if (!isIsoDate(form.grantDate)) errors.push("Grant date must be a valid date.");
   const total = parseNumber(form.totalShares);
   if (total == null || total <= 0) errors.push("Total shares must be a positive number.");
-  const w = parseWithholding(form.withholding, withholdingBuckets(ctx.settings), true, ctx.settings.withholding);
+  const plan = planOf(form, ctx.settings);
+  const w = parseWithholding(form.withholding, withholdingBuckets(ctx.settings), true, plan.withholding);
   errors.push(...w.errors);
-  const override = w.value && Object.keys(w.value).length ? w.value : undefined;
+  // Only what differs from the plan is kept, so the rest follows the plan's settings.
+  const changed = Object.entries(w.value ?? {}).filter(([k, n]) => n !== plan.withholding[k as WithholdingKey]);
+  const override: Partial<WithholdingSplit> | undefined = changed.length ? Object.fromEntries(changed) : undefined;
   const seen = new Set<string>();
   const prior = new Map((existing?.vests ?? []).map((v) => [v.id, v]));
   const vests: VestEvent[] = [];
-  const effectiveElection = withholdingTotalPct(effectiveWithholding(ctx.settings.withholding, override));
+  const effectiveElection = withholdingTotalPct(effectiveWithholding(plan.withholding, override));
   form.rows.forEach((row, i) => {
     const n = i + 1;
     const shares = parseNumber(row.shares);
@@ -913,7 +960,7 @@ export function formToAward(form: AwardForm, existing: Award | null, ctx: Pricin
       return;
     }
     const fmv = fmvFor(symbol || "?", row.vestDate, ctx).fmv ?? 0;
-    const fresh = forecastVestEvent({ id: row.id, vestDate: row.vestDate, shares }, fmv, effectiveElection, ctx.settings.roundingRule);
+    const fresh = forecastVestEvent({ id: row.id, vestDate: row.vestDate, shares }, fmv, effectiveElection, plan.roundingRule);
     if (old?.snoozedUntil && old.vestDate === row.vestDate) fresh.snoozedUntil = old.snoozedUntil;
     vests.push(fresh);
   });
@@ -926,6 +973,7 @@ export function formToAward(form: AwardForm, existing: Award | null, ctx: Pricin
     notes: form.notes.trim(),
     vests: scanVests(vests, ctx.today).sort((a, b) => compareStrings(a.vestDate, b.vestDate)),
   };
+  if (form.planId !== DEFAULT_PLAN_ID) award.planId = form.planId;
   if (override) award.withholding = override;
   const number = form.awardNumber.trim();
   if (number) award.awardNumber = number;
@@ -954,6 +1002,7 @@ export interface EsppPurchaseForm {
 }
 export interface EsppForm {
   id: string | null;
+  planId: string;
   symbol: string;
   offeringDate: string;
   offeringFmv: string;
@@ -962,19 +1011,21 @@ export interface EsppForm {
   purchases: EsppPurchaseForm[];
 }
 
-export const emptyEsppForm = (lookback = true): EsppForm => ({
+export const emptyEsppForm = (d: PlanDefaults): EsppForm => ({
   id: null,
-  symbol: "",
+  planId: DEFAULT_PLAN_ID,
+  symbol: d.symbol,
   offeringDate: "",
   offeringFmv: "",
-  discountPct: "15",
-  lookback,
+  discountPct: d.discountPct,
+  lookback: d.lookback,
   purchases: [],
 });
 
 export function offeringToForm(o: EsppOffering): EsppForm {
   return {
     id: o.id,
+    planId: o.planId ?? DEFAULT_PLAN_ID,
     symbol: o.symbol,
     offeringDate: o.offeringDate,
     offeringFmv: String(o.offeringFmv),
@@ -1074,6 +1125,7 @@ export function formToOffering(form: EsppForm, existing: EsppOffering | null, id
     errors,
     value: {
       id: existing?.id ?? idGen(`espp-${symbol.toLowerCase()}`),
+      ...(form.planId !== DEFAULT_PLAN_ID ? { planId: form.planId } : {}),
       symbol,
       offeringDate: form.offeringDate,
       offeringFmv: offeringFmv!,
@@ -1143,30 +1195,62 @@ export interface ManualPriceRow {
   currency: string;
 }
 
+/** How Settings refers to a plan by position. */
+export const planTag = (i: number): string => (i === 0 ? "Default plan" : `Plan ${i + 1}`);
+
+export interface PlanRow {
+  id: string;
+  name: string;
+  symbol: string;
+  accountId: string | null;
+  withholding: WithholdingText;
+  rounding: RoundingRule;
+  taxMethod: EquityPlan["rsuTaxMethod"];
+  lookback: boolean;
+}
+
+/** A plan as the Settings dialog edits it. */
+export const planToRow = (p: EquityPlan): PlanRow => ({
+  id: p.id,
+  name: p.name,
+  symbol: p.symbol,
+  accountId: p.accountId,
+  withholding: withholdingText(p.withholding),
+  rounding: p.roundingRule,
+  taxMethod: p.rsuTaxMethod,
+  lookback: p.esppLookback,
+});
+
+/** A new plan: named by its position, its withholding and ESPP defaults copied from the first plan. */
+export const newPlanRow = (plans: readonly PlanRow[]): PlanRow => ({ ...plans[0]!, id: newId("plan"), name: `Plan ${plans.length + 1}`, symbol: "", accountId: null });
+
 /** The Settings dialog's fields as typed. */
 export interface SettingsForm {
   leave: string;
   taxRules: TaxRules;
-  withholding: WithholdingText;
   labels: Record<WithholdingBucket, string>;
-  rounding: RoundingRule;
-  taxMethod: Settings["rsuTaxMethod"];
   manual: readonly ManualPriceRow[];
-  lookback: boolean;
-  refund: boolean;
-  accountId: string | null;
-  /** Wealthfolio tickers per tracked symbol, as typed (comma, space or semicolon separated). */
-  tickerText: Record<string, string>;
+  /** The first plan stays first. */
+  plans: readonly PlanRow[];
   rsuWindow: string;
   esppWindow: string;
 }
 
-/** Validates the Settings form into the next Settings (other fields kept from `base`). `symbols`: the tracked symbols. */
-export function formToSettings(f: SettingsForm, base: Settings, symbols: readonly string[]): FormResult<Settings> {
+/** Validates the Settings form into the next Settings (other fields kept from `base`). */
+export function formToSettings(f: SettingsForm, base: Settings): FormResult<Settings> {
   const errors: string[] = [];
-  if (f.leave && !isIsoDate(f.leave)) errors.push("Leave date must be a valid date.");
-  const wh = parseWithholding(f.withholding, withholdingBuckets({ taxRules: f.taxRules, withholdingLabels: f.labels }), false);
-  errors.push(...wh.errors);
+  if (f.leave && !isIsoDate(f.leave)) errors.push("Exclude after must be a valid date.");
+  const names = new Set<string>();
+  const buckets = withholdingBuckets({ taxRules: f.taxRules, withholdingLabels: f.labels });
+  const planWithholding = f.plans.map((p, i) => {
+    const name = p.name.trim();
+    if (!name) errors.push(`${planTag(i)} needs a name.`);
+    else if (names.has(name.toLowerCase())) errors.push(`Two plans are named ${name}.`);
+    names.add(name.toLowerCase());
+    const wh = parseWithholding(p.withholding, buckets, false);
+    errors.push(...wh.errors.map((e) => (f.plans.length > 1 ? `${name || planTag(i)}: ${e}` : e)));
+    return wh.value;
+  });
   const manualPrices: Record<string, number> = {};
   const manualCurrencies: Record<string, string> = {};
   for (const r of f.manual) {
@@ -1184,19 +1268,6 @@ export function formToSettings(f: SettingsForm, base: Settings, symbols: readonl
   const rw = parseNumber(f.rsuWindow);
   const ew = parseNumber(f.esppWindow);
   for (const [label, n] of [["RSU", rw], ["ESPP", ew]] as const) if (n == null || n < 0 || n > 60 || !Number.isInteger(n)) errors.push(`${label} match window must be a whole number of days from 0 to 60.`);
-  const tickers: Record<string, string[]> = {};
-  const owner = new Map<string, string>();
-  for (const sym of symbols) {
-    const list = [...new Set((f.tickerText[sym] ?? "").split(/[\s,;]+/).map(normSymbol).filter(Boolean))];
-    // Only the symbol itself is the default; don't store it alone.
-    if (list.length === 0 || (list.length === 1 && list[0] === sym)) continue;
-    for (const t of list) {
-      const other = owner.get(t) ?? (t !== sym && symbols.includes(t) ? t : undefined);
-      if (other && other !== sym) errors.push(`Ticker ${t} can't belong to both ${other} and ${sym}.`);
-      owner.set(t, sym);
-    }
-    tickers[sym] = list;
-  }
   if (errors.length) return { errors };
   return {
     errors,
@@ -1204,16 +1275,19 @@ export function formToSettings(f: SettingsForm, base: Settings, symbols: readonl
       ...base,
       leaveDate: f.leave || null,
       taxRules: f.taxRules,
-      withholding: wh.value!,
       withholdingLabels,
-      roundingRule: f.rounding,
-      rsuTaxMethod: f.taxMethod,
       manualPrices,
       manualCurrencies,
-      defaultAccountId: f.accountId,
-      esppLookback: f.lookback,
-      esppRefundOnLeave: f.refund,
-      tickers,
+      plans: f.plans.map((p, i) => ({
+        id: p.id,
+        name: p.name.trim(),
+        symbol: normSymbol(p.symbol),
+        accountId: p.accountId,
+        withholding: planWithholding[i]!,
+        roundingRule: p.rounding,
+        rsuTaxMethod: p.taxMethod,
+        esppLookback: p.lookback,
+      })),
       linkWindowRsuDays: rw!,
       linkWindowEsppDays: ew!,
     },
@@ -1232,10 +1306,10 @@ export interface RecordVestForm {
 }
 
 /**
- * The vest as recorded from the form, under the tax method in Settings: a vest recorded the other way is
+ * The vest as recorded from the form, under its plan's tax method: a vest recorded the other way is
  * converted (its sell-to-cover sale kept or dropped). Clears any snooze.
  */
-export function recordVest(vest: VestEvent, f: RecordVestForm, settings: Settings): FormResult<VestEvent> {
+export function recordVest(vest: VestEvent, f: RecordVestForm, settings: Settings, taxMethod: EquityPlan["rsuTaxMethod"]): FormResult<VestEvent> {
   const s = parseNumber(f.shares);
   const fmv = parseNumber(f.fmv);
   const w = parseNumber(f.withheld);
@@ -1244,7 +1318,7 @@ export function recordVest(vest: VestEvent, f: RecordVestForm, settings: Setting
   if (fmv == null || fmv <= 0) errors.push("FMV must be more than zero.");
   if (w == null || w < 0) errors.push("Withheld shares must be zero or more.");
   if (s != null && w != null && w > s) errors.push("Withheld shares cannot exceed actual shares.");
-  const cover = (settings.rsuTaxMethod ?? "withhold") === "sell-to-cover";
+  const cover = taxMethod === "sell-to-cover";
   const cp = cover && f.coverPrice.trim() ? parseNumber(f.coverPrice) : null;
   if (cover && f.coverPrice.trim() && (cp == null || cp <= 0)) errors.push("Sale price must be more than zero, or empty to use the FMV.");
   const wh = parseWithholding(f.withholding, withholdingBuckets(settings), false);

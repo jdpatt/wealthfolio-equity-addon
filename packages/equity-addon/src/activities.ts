@@ -80,7 +80,7 @@ export function toAccountActivity(a: HostActivity): AccountActivity {
   return {
     id: a.id,
     type: a.activityType,
-    symbol: a.assetSymbol.toUpperCase(),
+    symbol: (a.assetSymbol ?? "").toUpperCase(),
     date: isoDay(a.date),
     quantity: num(a.quantity),
     unitPrice: num(a.unitPrice),
@@ -90,11 +90,11 @@ export function toAccountActivity(a: HostActivity): AccountActivity {
   };
 }
 
-/** Every activity of `symbol` in the account (all pages). */
-export async function listActivities(api: ActivitiesApi, accountId: string, symbol: string): Promise<HostActivity[]> {
+/** Every activity in the account, or only those under one ticker (all pages). */
+export async function listActivities(api: ActivitiesApi, accountId: string, symbol?: string): Promise<HostActivity[]> {
   const out: HostActivity[] = [];
   for (let page = 0; ; page++) {
-    const r = await api.search(page, PAGE, { accountIds: [accountId], symbol }, "");
+    const r = await api.search(page, PAGE, { accountIds: [accountId], ...(symbol ? { symbol } : {}) }, "");
     out.push(...r.data);
     if (r.data.length < PAGE || out.length >= r.meta.totalRowCount) return out;
   }

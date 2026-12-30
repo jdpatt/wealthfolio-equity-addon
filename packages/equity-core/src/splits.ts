@@ -4,7 +4,7 @@
  * activities stay as entered, so they are scaled when read (`normalizeActivity`) and scaled back when
  * the addon writes one (`toActivityBasis`).
  */
-import type { ISODate } from "./dates.js";
+import { daysBetween, type ISODate } from "./dates.js";
 import { formatLotNote, lotKey, parseLotNote, saleLotKey, withLotNote, type AccountActivity, type ActivityPlanRow } from "./lots.js";
 import { roundQty, type Award, type EsppOffering, type SaleEvent, type StockSplit } from "./model.js";
 
@@ -24,6 +24,12 @@ export function sameSplit(a: StockSplit, b: StockSplit): boolean {
   if (a.activityId || b.activityId) return a.activityId === b.activityId;
   return a.symbol === b.symbol && a.date === b.date && a.ratio === b.ratio;
 }
+
+/** Brokers can date one split a few days apart; a company never repeats a split this soon. */
+const SPLIT_DATE_SLACK_DAYS = 7;
+/** Whether two records are one split of the stock. Wealthfolio has one per account that held it. */
+export const sameSplitEvent = (a: Pick<StockSplit, "symbol" | "date" | "ratio">, b: { symbol: string; date: ISODate; ratio?: number }): boolean =>
+  a.symbol === b.symbol && a.ratio === b.ratio && Math.abs(daysBetween(a.date, b.date)) <= SPLIT_DATE_SLACK_DAYS;
 
 /** Scales the lot-note share counts in a comment by `k`; other text is kept. */
 export function scaleLotNote(comment: string, k: number): string {

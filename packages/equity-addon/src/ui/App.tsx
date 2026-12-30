@@ -29,7 +29,8 @@ import { refreshPricesFromRepo, type Runtime } from "../runtime";
 import { createActions } from "../store";
 import type { PriceMap } from "../prices";
 import { setFormat, setHidden } from "../format";
-import { currencyFor, trackedSymbols, describeError, fmvFor, needsInput, trackedCurrencies, type PricingCtx } from "../viewModel";
+import { currencyFor, symbolsByPlan,
+  describeError, fmvFor, needsInput, planDefaults, trackedCurrencies, type PricingCtx } from "../viewModel";
 import { AwardDialog } from "./AwardDialog";
 import { AwardsTab } from "./AwardsTab";
 import { EsppDialog } from "./EsppDialog";
@@ -203,12 +204,14 @@ export function App({ runtime }: { runtime: Runtime }) {
             <Icons.ListChecks className="size-4" />
             Review Wealthfolio items
           </DropdownMenuItem>
-          {sync.account.state === "ok" ? (
-            <DropdownMenuItem onClick={sync.openAccount}>
-              <Icons.ExternalLink className="size-4" />
-              Open {sync.account.account.name}
-            </DropdownMenuItem>
-          ) : null}
+          {sync.accounts.map((a) =>
+            a.state === "ok" ? (
+              <DropdownMenuItem key={a.account.id} onClick={() => sync.openAccount(a.account.id)}>
+                <Icons.ExternalLink className="size-4" />
+                Open {a.account.name}
+              </DropdownMenuItem>
+            ) : null,
+          )}
           <DropdownMenuItem onClick={() => sync.openSplit(null)}>
             <Icons.Split className="size-4" />
             Record a stock split...
@@ -269,7 +272,7 @@ export function App({ runtime }: { runtime: Runtime }) {
 
       {/* Settings stays reachable when storage is unreadable, so a backup can be imported. */}
       <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} settings={data?.settings ?? DEFAULT_SETTINGS} actions={actions} runtime={runtime} taxSnapshot={taxSnapshot}
-        symbols={data ? trackedSymbols(data) : []}
+        planSymbols={data ? symbolsByPlan(data) : {}}
         onApplySplit={(split) => {
           setSettingsOpen(false);
           sync.openSplit(split);
@@ -277,11 +280,12 @@ export function App({ runtime }: { runtime: Runtime }) {
       />
       {data && pricing ? (
         <>
-          <AwardDialog open={awardDlg.open} award={awardDlg.award} pricing={pricing} onClose={() => setAwardDlg((d) => ({ ...d, open: false }))} onSave={actions.saveAward} />
+          <AwardDialog open={awardDlg.open} award={awardDlg.award} pricing={pricing} defaultsOf={(id) => planDefaults(id, data)} onClose={() => setAwardDlg((d) => ({ ...d, open: false }))} onSave={actions.saveAward} />
           <EsppDialog
             open={esppDlg.open}
             offering={esppDlg.offering}
-            defaultLookback={data.settings.esppLookback}
+            plans={data.settings.plans}
+            defaultsOf={(id) => planDefaults(id, data)}
             usRules={data.settings.taxRules === "us"}
             today={today}
             onClose={() => setEsppDlg((d) => ({ ...d, open: false }))}

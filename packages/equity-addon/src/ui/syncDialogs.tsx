@@ -20,6 +20,7 @@ import {
   type EsppPurchase,
   type ISODate,
   type Lot,
+  planOf,
   type SaleEvent,
   type StockSplit,
   type VestEvent,
@@ -72,15 +73,16 @@ export function RecordVestBody(p: { award: Award; vest: VestEvent; pricing: Pric
     setWithheld(sharesLeft(shares, v));
     setTyped("deposited");
   };
-  // The tax method comes from Settings; a vest recorded the other way is converted when saved here.
-  const cover = (p.pricing.settings.rsuTaxMethod ?? "withhold") === "sell-to-cover";
+  // The tax method comes from the award's plan; a vest recorded the other way is converted when saved here.
+  const { rsuTaxMethod } = planOf(award, p.pricing.settings);
+  const cover = rsuTaxMethod === "sell-to-cover";
   const converts = vest.status === "confirmed" && (vest.sellToCover != null) !== cover;
   const [coverPrice, setCoverPrice] = useState(vest.sellToCover?.price != null ? String(vest.sellToCover.price) : "");
   const [withholding, setWithholding] = useState<WithholdingText>(() => withholdingText(vest.withholding ?? withholdingFor(award, p.pricing.settings)));
   const { errors, setErrors, busy, run } = useSave();
 
   const save = async () => {
-    const r = recordVest(vest, { shares, fmv, withheld, coverPrice, withholding }, p.pricing.settings);
+    const r = recordVest(vest, { shares, fmv, withheld, coverPrice, withholding }, p.pricing.settings, rsuTaxMethod);
     setErrors(r.errors);
     const confirmed = r.value;
     if (confirmed) await run(() => p.onSave(confirmed));
@@ -435,45 +437,71 @@ export function PickLotsBody({ sale, view, onClose, onSave }: { sale: AccountAct
   );
 }
 
+interface LinkDialogProps {
+  activities: readonly AccountActivity[];
+  /** Every symbol the records use. */
+  symbols: readonly string[];
+  onClose: () => void;
+  onLink: (t: LinkTarget, a: AccountActivity) => void;
+}
+
 /**
  * Links a lot or delivery to any transfer in or buy of its symbol, nearest date first, e.g. an "Opening
- * position" that holds several lots, or a deposit that arrived days later.
+ * position" that holds several lots, or a deposit that arrived days later. Activities under a ticker no record
+ * uses can be shown too, for a stock whose ticker changed.
  */
-export function LinkDialog({ target, activities, onClose, onLink }: { target: LinkTarget | null; activities: readonly AccountActivity[]; onClose: () => void; onLink: (t: LinkTarget, a: AccountActivity) => void }) {
+export function LinkDialog({ target, ...rest }: LinkDialogProps & { target: LinkTarget | null }) {
   return (
-    <ItemDialog item={target} onClose={onClose} wide>
-      {(target) => {
-        const choices = activities
-          .filter((a) => a.symbol === target.symbol && (a.type === "TRANSFER_IN" || a.type === "BUY") && !target.exclude.includes(a.id))
-          .sort((a, b) => Math.abs(daysBetween(target.date, a.date)) - Math.abs(daysBetween(target.date, b.date)));
-        return (
-          <div className="space-y-4">
-            <DialogHeader>
-              <DialogTitle>Link the {target.title}</DialogTitle>
-              <DialogDescription>
-                {shown.fmtShares(target.shares)} {target.symbol} received. Pick the Wealthfolio activity that records these shares, nearest date first. One activity can cover
-                several, such as an opening position. Nothing changes in Wealthfolio.
-              </DialogDescription>
-            </DialogHeader>
-            {choices.length === 0 ? <Notice kind="warning">No transfers in or buys of {target.symbol} in the equity account.</Notice> : null}
-            <ul className="space-y-2">
-              {choices.map((a) => (
-                <li key={a.id} className="flex items-center justify-between gap-3 text-sm">
-                  <span className="tabular-nums">{describeActivity(a, true)}</span>
-                  <Button size="sm" variant="outline" onClick={() => onLink(target, a)}>
-                    Link
-                  </Button>
-                </li>
-              ))}
-            </ul>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={onClose}>
-                Cancel
-              </Button>
-            </DialogFooter>
-          </div>
-        );
-      }}
+    <ItemDialog item={target} onClose={rest.onClose} wide>
+      {(target) => <LinkBody target={target} {...rest} />}
     </ItemDialog>
+  );
+}
+
+function LinkBody({ target, activities, symbols, onClose, onLink }: LinkDialogProps & { target: LinkTarget }) {
+  const [all, setAll] = useState(false);
+  const received = activities
+    .filter((a) => a.symbol && (a.type === "TRANSFER_IN" || a.type === "BUY") && !target.exclude.includes(a.id))
+    .sort((a, b) => Math.abs(daysBetween(target.date, a.date)) - Math.abs(daysBetween(target.date, b.date)));
+  const same = received.filter((a) => a.symbol === target.symbol);
+  const others = received.filter((a) => a.symbol !== target.symbol && !symbols.includes(a.symbol));
+  const choices = all ? [...same, ...others] : same;
+  return (
+    <div className="space-y-4">
+      <DialogHeader>
+        <DialogTitle>Link the {target.title}</DialogTitle>
+        <DialogDescription>
+          {shown.fmtShares(target.shares)} {target.symbol} received. Pick the Wealthfolio activity that records these shares, nearest date first. One activity can cover
+          several, such as an opening position. Nothing changes in Wealthfolio.
+        </DialogDescription>
+      </DialogHeader>
+      {same.length === 0 ? <Notice kind="warning">No transfers in or buys of {target.symbol} in the equity account.</Notice> : null}
+      <ul className="space-y-2">
+        {choices.map((a) => (
+          <li key={a.id} className="flex items-center justify-between gap-3 text-sm">
+            <span className="tabular-nums">
+              {a.symbol === target.symbol ? "" : `${a.symbol}: `}
+              {describeActivity(a, true)}
+            </span>
+            <Button size="sm" variant="outline" onClick={() => onLink(target, a)}>
+              Link
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {others.length && !all ? (
+        <div className="space-y-1">
+          <Button type="button" size="sm" variant="outline" onClick={() => setAll(true)}>
+            Show other tickers
+          </Button>
+          <p className="text-muted-foreground text-xs">For a stock whose ticker changed. After you link one, everything under its old ticker counts as {target.symbol}.</p>
+        </div>
+      ) : null}
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onClose}>
+          Cancel
+        </Button>
+      </DialogFooter>
+    </div>
   );
 }

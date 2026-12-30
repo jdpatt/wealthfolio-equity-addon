@@ -7,7 +7,8 @@
  * Read-only: building it changes nothing, and forecast values never reach Wealthfolio records.
  */
 import { compareStrings, type ISODate } from "./dates.js";
-import { filterByLeaveDate } from "./leaveDate.js";
+import { isAfterLeave } from "./leaveDate.js";
+import { planOf } from "./plans.js";
 import { esppIncomeSplit, esppLotOf } from "./espp.js";
 import {
   effectiveWithholding,
@@ -113,8 +114,10 @@ export function buildTaxSnapshot(args: {
   const prefix = `${year}-`;
   const recorded: TaxSnapshotVest[] = [];
   const pending: TaxSnapshotVest[] = [];
+  let excludedAfterLeave = 0;
   for (const award of awards) {
-    const split = effectiveWithholding(settings.withholding, award.withholding);
+    const plan = planOf(award, settings);
+    const split = effectiveWithholding(plan.withholding, award.withholding);
     for (const v of award.vests) {
       if (v.status === "skipped" || !v.vestDate.startsWith(prefix)) continue;
       const id = `${award.id}:${v.id}`;
@@ -134,6 +137,10 @@ export function buildTaxSnapshot(args: {
         });
         continue;
       }
+      if (isAfterLeave(v.vestDate, settings.leaveDate)) {
+        excludedAfterLeave++;
+        continue;
+      }
       const fmv = priceOn(award.symbol, v.vestDate);
       pending.push({
         id,
@@ -149,8 +156,7 @@ export function buildTaxSnapshot(args: {
       });
     }
   }
-  const { included, excludedCount } = filterByLeaveDate(pending, (r) => r.date, settings.leaveDate);
-  const vests = [...recorded, ...included].sort(byDateThenId);
+  const vests = [...recorded, ...pending].sort(byDateThenId);
   const { esppSales, unmatched } = esppSalesIn(offerings, sales, prefix, settings.taxRules, currencyOf);
   const withholdingLabels = {
     incomeTax: withholdingLabel(settings, "incomeTax"),
@@ -165,7 +171,7 @@ export function buildTaxSnapshot(args: {
     taxRules: settings.taxRules,
     withholdingLabels,
     vests,
-    excludedAfterLeave: excludedCount,
+    excludedAfterLeave,
     esppSales,
     esppUnmatched: unmatched,
   };

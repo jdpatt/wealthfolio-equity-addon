@@ -5,7 +5,7 @@ import { fmtCurrency, fmtDate, fmtPrice, fmtShares } from "../format";
 import { esppRows } from "../viewModel";
 import { ActionsMenu, type MenuAction } from "./menus";
 import { GainCell, lotGain, LotStatus } from "./lotStatus";
-import { CardHeading, useHideSold } from "./parts";
+import { CardHeading, PlanNote, useHideSold } from "./parts";
 import type { Openers, TabProps } from "./types";
 
 /** Columns of the purchases table; the qualifying date column is shown under US tax rules only. */
@@ -78,7 +78,10 @@ export function EsppTab({ data, pricing, open, sync }: TabProps) {
                   </div>
                   <div className="text-muted-foreground text-xs">{r.offering.symbol}</div>
                 </TableCell>
-                <TableCell>{fmtDate(r.offering.offeringDate)}</TableCell>
+                <TableCell>
+                  {fmtDate(r.offering.offeringDate)}
+                  <PlanNote rec={r.offering} settings={data.settings} />
+                </TableCell>
                 <TableCell className="text-end tabular-nums">{fmtShares(r.purchase.shares)}</TableCell>
                 <TableCell className="text-end tabular-nums">{lot ? fmtShares(lot.held) : "–"}</TableCell>
                 <TableCell className="text-end tabular-nums">{fmtPrice(r.offering.offeringFmv)}</TableCell>
@@ -93,7 +96,7 @@ export function EsppTab({ data, pricing, open, sync }: TabProps) {
                 {us ? <TableCell>{r.qualifyingDate ? fmtDate(r.qualifyingDate) : "–"}</TableCell> : null}
                 <TableCell>
                   <div className="flex flex-col items-start gap-1">
-                    {r.afterLeave ? <Badge variant="warning-subtle">After leave date</Badge> : null}
+                    {r.afterLeave ? <Badge variant="warning-subtle">Excluded</Badge> : null}
                     {r.status && (!lot || lot.held > 0) ? <Badge variant={r.status.qualified ? "success-subtle" : "warning-subtle"}>{r.status.label}</Badge> : null}
                     {lot ? <LotStatus row={lot} sync={sync} /> : null}
                   </div>
@@ -115,7 +118,7 @@ export function EsppTab({ data, pricing, open, sync }: TabProps) {
                 <TableCell />
                 <TableCell className="text-end tabular-nums">{fmtPrice(o.offeringFmv)}</TableCell>
                 <TableCell colSpan={columns - 6} className="text-muted-foreground text-sm">
-                  {o.purchases.length === 0 ? "Edit the offering to add its purchases." : "All purchases are skipped or after the leave date."}
+                  {o.purchases.length === 0 ? "Edit the offering to add its purchases." : "All purchases are skipped or excluded."}
                 </TableCell>
                 <TableCell>
                   <OfferingActions offering={o} open={open} />

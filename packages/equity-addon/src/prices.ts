@@ -119,13 +119,11 @@ export async function findInstrumentIds(
 }
 
 /** Fetches quotes for each symbol: by its holding, else by its stored asset. Stores newly seen assets. */
-export async function fetchRawPrices(deps: PriceDeps, symbols: readonly string[], tickers: Readonly<Record<string, readonly string[]>> = {}): Promise<Record<string, RawSymbolData>> {
+export async function fetchRawPrices(deps: PriceDeps, symbols: readonly string[]): Promise<Record<string, RawSymbolData>> {
   const syms = [...new Set(symbols.map(normSymbol).filter(Boolean))];
   const out: Record<string, RawSymbolData> = {};
   if (!syms.length) return out;
-  // A symbol is looked up by its Wealthfolio tickers (current first), then by itself.
-  const lookFor = (s: string) => [...(Object.entries(tickers).find(([k]) => normSymbol(k) === s)?.[1] ?? []).map(normSymbol), s];
-  const { ids: byTicker, currencies: currencyByTicker, names: nameByTicker, failed: holdingsFailed } = await findInstrumentIds(deps, syms.flatMap(lookFor));
+  const { ids, currencies, names, failed: holdingsFailed } = await findInstrumentIds(deps, syms);
   let stored: AssetRefs = {};
   try {
     stored = await deps.assetRefs.get();
@@ -135,11 +133,11 @@ export async function fetchRawPrices(deps: PriceDeps, symbols: readonly string[]
   const refs: AssetRefs = { ...stored };
 
   for (const symbol of syms) {
-    const hit = lookFor(symbol).find((t) => byTicker.has(t));
-    if (hit) {
-      const currency = currencyByTicker.get(hit);
-      const name = nameByTicker.get(hit);
-      refs[symbol] = { assetId: byTicker.get(hit)!, ...(currency ? { currency } : {}), ...(name ? { name } : {}) };
+    const assetId = ids.get(symbol);
+    if (assetId) {
+      const currency = currencies.get(symbol);
+      const name = names.get(symbol);
+      refs[symbol] = { assetId, ...(currency ? { currency } : {}), ...(name ? { name } : {}) };
     }
     const ref = refs[symbol];
     let quotes: Quote[] = [];
@@ -152,13 +150,13 @@ export async function fetchRawPrices(deps: PriceDeps, symbols: readonly string[]
         deps.log?.(`quotes.getHistory(${symbol}) failed: ${String(e)}`);
       }
     }
-    const status: RawStatus = !quotes.length ? "missing" : hit || holdingsFailed ? "live" : "notHeld";
+    const status: RawStatus = !quotes.length ? "missing" : assetId || holdingsFailed ? "live" : "notHeld";
     out[symbol] = {
       symbol,
       assetId: ref?.assetId ?? null,
       quotes,
       status,
-      lookupFailed: historyFailed || (!hit && holdingsFailed),
+      lookupFailed: historyFailed || (!assetId && holdingsFailed),
       currency: ref?.currency ?? null,
       name: ref?.name ?? null,
     };

@@ -11,7 +11,7 @@ type Mode = "replace" | "merge";
 export type TaxSnapshotFn = ((year: number) => string) | null;
 
 /** Tax snapshot, JSON export/copy, import with preview, repair index. Buttons are type="button": it lives inside the settings form. */
-export function DataPanel({ runtime, actions, taxSnapshot }: { runtime: Runtime; actions: Actions; taxSnapshot: TaxSnapshotFn }) {
+export function DataPanel({ runtime, actions, taxSnapshot, onImported }: { runtime: Runtime; onImported: () => void; actions: Actions; taxSnapshot: TaxSnapshotFn }) {
   const [exportText, setExportText] = useState("");
   const [importText, setImportText] = useState("");
   const [preview, setPreview] = useState<ImportPreview | null>(null);
@@ -51,6 +51,7 @@ export function DataPanel({ runtime, actions, taxSnapshot }: { runtime: Runtime;
       runtime.toast.success(`Imported (${mode}).`);
       setPreview(null);
       setArmed(false);
+      onImported();
     } catch (e) {
       runtime.toast.error(describeError(e));
     } finally {
@@ -83,7 +84,7 @@ export function DataPanel({ runtime, actions, taxSnapshot }: { runtime: Runtime;
             Tax snapshot
           </h3>
           <p className="text-muted-foreground text-xs">
-            RSU vests and ESPP sales for one year, for a tax tool: recorded vests with income and tax withheld, the vests still to come with shares, an estimated price and your withholding election, and each ESPP sale with the ordinary income it recognizes. Vests after your leave date are left out; an ESPP sale counts once it is mapped to its purchase.
+            RSU vests and ESPP sales for one year, for a tax tool: recorded vests with income and tax withheld, the vests still to come with shares, an estimated price and your withholding election, and each ESPP sale with the ordinary income it recognizes. Vests after the "Exclude after" date in Settings are left out; an ESPP sale counts once it is mapped to its purchase.
             Generate it again before each estimated tax payment, since the estimates use today's price.
           </p>
         </div>

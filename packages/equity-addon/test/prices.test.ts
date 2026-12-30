@@ -194,13 +194,6 @@ describe("loadPrices", () => {
     const p = await loadPrices(w.d, ["VTI"], {});
     expect(p.VTI!.source).toBe("quote");
   });
-
-  it("finds the holding by the ticker Wealthfolio uses for the symbol", async () => {
-    const w = deps({ holdings: { a1: [held("x1", "ACMEX")] }, history: { x1: NEWEST_FIRST } });
-    const raw = await fetchRawPrices(w.d, ["ACME"], { ACME: ["ACMEX", "ACME"] });
-    expect(raw.ACME!.assetId).toBe("x1");
-    expect(raw.ACME!.status).toBe("live");
-  });
 });
 
 describe("holdingRoute", () => {

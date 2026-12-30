@@ -37,6 +37,7 @@ import {
   roundQty,
   saleLotKey,
   salesByLot,
+  sameSplitEvent,
   vestShares,
 } from "equity-core";
 
@@ -83,9 +84,11 @@ export interface LotsView {
   /** Links safe to make without asking (exact, unambiguous matches). Empty until activities are read. */
   autoLinks: Link[];
   /** Lots that predate the account's history, per symbol; `settled` once the owner has said which were held. */
-  beforeHistory: (BeforeHistory & { settled: boolean })[];
+  beforeHistory: (BeforeHistory & { settled: boolean; accountId: string | null })[];
   /** Keys of lots acquired before the account's history. */
   preHistory: Set<string>;
+  /** Keys of lots whose account has not been read yet: whether they are in Wealthfolio is unknown. */
+  unread: Set<string>;
   /** null until activities are read. */
   mapping: SaleMapping | null;
   mapped: MappedSale[];
@@ -142,7 +145,7 @@ export function lotsView(
   activities: readonly AccountActivity[] | null,
   priceOf: (symbol: string) => number | null,
   today: ISODate,
-  opts: { windows?: LinkWindows; leaveDate?: ISODate | null; splits?: readonly StockSplit[]; taxRules?: TaxRules } = {},
+  opts: { windows?: LinkWindows; leaveDate?: ISODate | null; splits?: readonly StockSplit[]; taxRules?: TaxRules; accountId?: string | null } = {},
 ): LotsView {
   const windows = opts.windows ?? { rsu: 3, espp: 10 };
   const lots = lotsFromData(data.awards, data.offerings);
@@ -236,8 +239,9 @@ export function lotsView(
     held: heldByLot(lots, data.sales),
     pending,
     autoLinks: activities ? exactMatches(pending) : [],
-    beforeHistory: early.map((b) => ({ ...b, settled: b.lots.every((l) => settledKeys.has(l.key)) })),
+    beforeHistory: early.map((b) => ({ ...b, settled: b.lots.every((l) => settledKeys.has(l.key)), accountId: opts.accountId ?? null })),
     preHistory,
+    unread: new Set(activities ? [] : lots.map((l) => l.key)),
     mapping: activities ? mapSales(lots, data.sales, activities, windows.rsu) : null,
     mapped,
     skipped,
@@ -255,7 +259,7 @@ export function lotsView(
 export type TodoItem =
   | { kind: "setup"; key: string; text: string }
   | { kind: "vesting"; key: string; date: ISODate; symbol: string; award: Award; vest: VestEvent }
-  | { kind: "history"; key: string; date: ISODate; symbol: string; before: BeforeHistory }
+  | { kind: "history"; key: string; date: ISODate; symbol: string; before: LotsView["beforeHistory"][number] }
   | { kind: "delivery"; key: string; date: ISODate; symbol: string; pending: PendingItem }
   | { kind: "sale"; key: string; date: ISODate; symbol: string; activity: AccountActivity; reason: string }
   | { kind: "skipped"; key: string; date: ISODate; symbol: string; item: SkippedItem }
@@ -263,7 +267,7 @@ export type TodoItem =
   | { kind: "stale-sale"; key: string; date: ISODate; symbol: string; stale: StaleSale }
   | { kind: "purchase"; key: string; date: ISODate; symbol: string; due: DuePurchase }
   | { kind: "partial"; key: string; date: ISODate; symbol: string; partial: PartialItem }
-  | { kind: "reconcile"; key: string; symbol: string; addon: number; wealthfolio: number }
+  | ({ kind: "reconcile"; key: string } & HeldMismatch)
   | { kind: "split"; key: string; date: ISODate; symbol: string; split: StockSplit };
 
 /**
@@ -273,23 +277,12 @@ export type TodoItem =
 export function todoItems(
   view: LotsView,
   awaiting: readonly { award: Award; vest: VestEvent }[],
-  accountProblem: string | null,
-  mismatches: readonly { symbol: string; addon: number; wealthfolio: number }[] = [],
+  accountProblems: readonly string[],
+  mismatches: readonly HeldMismatch[] = [],
 ): TodoItem[] {
   const byDate = <T extends { date: ISODate }>(xs: T[]) => xs.sort((a, b) => compareStrings(a.date, b.date));
-  // A held difference is only worth raising once the symbol's links, mappings and history are settled:
-  // until then those items already explain it.
-  const unsettled = new Set([
-    ...view.pending.map((p) => p.group.symbol),
-    ...view.partial.map((p) => p.group.symbol),
-    ...(view.mapping?.needsMapping ?? []).map((n) => n.activity.symbol),
-    ...view.beforeHistory.filter((b) => !b.settled).map((b) => b.symbol),
-    ...view.newSplits.map((s) => s.symbol),
-    ...view.staleLinks.map((s) => s.lot.symbol),
-    ...(view.staleSales.length ? view.lots.map((l) => l.symbol) : []),
-  ]);
   return [
-    ...(accountProblem ? [{ kind: "setup" as const, key: "setup", text: accountProblem }] : []),
+    ...accountProblems.map((text) => ({ kind: "setup" as const, key: `setup:${text}`, text })),
     // A split comes first: until it is applied, share counts on both sides don't compare.
     ...view.newSplits.map((split) => ({ kind: "split" as const, key: `split:${split.symbol}:${split.date}`, date: split.date, symbol: split.symbol, split })),
     ...byDate([
@@ -304,14 +297,14 @@ export function todoItems(
       symbol: view.lots.find((l) => (view.salesByLot.get(l.key) ?? []).some((s) => s.activityId === stale.activityId))?.symbol ?? "",
       stale,
     })),
-    ...view.beforeHistory.filter((b) => !b.settled).map((before) => ({ kind: "history" as const, key: `history:${before.symbol}`, date: before.start, symbol: before.symbol, before })),
+    ...view.beforeHistory.filter((b) => !b.settled).map((before) => ({ kind: "history" as const, key: `history:${before.accountId}:${before.symbol}`, date: before.start, symbol: before.symbol, before })),
     ...byDate([
       ...view.pending.map((pending) => ({ kind: "delivery" as const, key: `delivery:${pending.group.id}`, date: pending.group.date, symbol: pending.group.symbol, pending })),
       ...(view.mapping?.needsMapping ?? []).map(({ activity, reason }) => ({ kind: "sale" as const, key: `sale:${activity.id}`, date: activity.date, symbol: activity.symbol, activity, reason })),
       ...view.partial.map((partial) => ({ kind: "partial" as const, key: `partial:${partial.group.id}`, date: partial.group.date, symbol: partial.group.symbol, partial })),
       ...view.skipped.map((item) => ({ kind: "skipped" as const, key: `skipped:${item.key}`, date: item.date, symbol: item.symbol, item })),
     ]),
-    ...mismatches.filter((m) => !unsettled.has(m.symbol)).map((m) => ({ kind: "reconcile" as const, key: `reconcile:${m.symbol}`, ...m })),
+    ...mismatches.map((m) => ({ kind: "reconcile" as const, key: `reconcile:${m.accountId}:${m.symbol}`, ...m })),
   ];
 }
 
@@ -321,20 +314,46 @@ export const loggable = (pending: readonly PendingItem[]): DeliveryGroup[] =>
 
 export const holdingLabel: Record<LotRow["holding"], string> = { held: "Held", "partly-sold": "Partly sold", sold: "Sold", moved: "Moved out" };
 
+export interface HeldMismatch {
+  symbol: string;
+  addon: number;
+  wealthfolio: number;
+  /** The equity account they differ in. */
+  accountId?: string | null;
+}
+
+/**
+ * Symbols with an open link, mapping, split or history item. A held difference is only worth raising once
+ * those are settled: until then they already explain it.
+ */
+const unsettledSymbols = (view: LotsView): Set<string> =>
+  new Set([
+    ...view.pending.map((p) => p.group.symbol),
+    ...view.partial.map((p) => p.group.symbol),
+    ...(view.mapping?.needsMapping ?? []).map((n) => n.activity.symbol),
+    ...view.beforeHistory.filter((b) => !b.settled).map((b) => b.symbol),
+    ...view.newSplits.map((s) => s.symbol),
+    ...view.staleLinks.map((s) => s.lot.symbol),
+    ...(view.staleSales.length ? view.lots.map((l) => l.symbol) : []),
+  ]);
+
 /**
  * Per symbol, shares the addon expects in the equity account (held from lots that are in Wealthfolio or
- * part of its opening position) against Wealthfolio's holding there. Only differences not acknowledged.
+ * part of its opening position) against Wealthfolio's holding there. Only for settled symbols, and
+ * only differences not acknowledged (`ackOf`: the "<addon>|<wealthfolio>" the owner accepted for a symbol).
  */
-export function heldMismatches(view: LotsView, holdings: ReadonlyMap<string, number>, ack: Readonly<Record<string, string>>): { symbol: string; addon: number; wealthfolio: number }[] {
+export function heldMismatches(view: LotsView, holdings: ReadonlyMap<string, number>, ackOf: (symbol: string) => string | undefined): HeldMismatch[] {
+  const unsettled = unsettledSymbols(view);
   const addon = new Map<string, number>();
   for (const r of view.rows) {
     if (r.lot.notTracked || !(r.inWealthfolio || view.preHistory.has(r.lot.key))) continue;
     addon.set(r.lot.symbol, (addon.get(r.lot.symbol) ?? 0) + r.held);
   }
-  const out: { symbol: string; addon: number; wealthfolio: number }[] = [];
+  const out: HeldMismatch[] = [];
   for (const [symbol, a] of addon) {
     const w = holdings.get(symbol) ?? 0;
-    if (Math.abs(a - w) < 1e-6 || ack[symbol] === `${roundQty(a)}|${roundQty(w)}`) continue;
+    if (unsettled.has(symbol)) continue;
+    if (Math.abs(a - w) < 1e-6 || ackOf(symbol) === `${roundQty(a)}|${roundQty(w)}`) continue;
     out.push({ symbol, addon: roundQty(a), wealthfolio: roundQty(w) });
   }
   return out;
@@ -415,14 +434,15 @@ export function activityRows(
   const awardName = new Map(data.awards.map((a) => [a.id, `Award ${awardLabel(a)}`]));
   const offeringName = new Map(data.offerings.map((o) => [o.id, `Offering ${o.offeringDate}`]));
   const lotTitle = (l: Lot) => `${LOT_LABEL[l.type].short} ${l.acquired}`;
-  const ref = (ids: readonly string[]): WealthfolioRef => {
-    if (!activities) return { state: "unknown" };
+  const ref = (ids: readonly string[], read = activities != null): WealthfolioRef => {
+    if (!read) return { state: "unknown" };
     const found = ids.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
     return { state: "linked", activities: found, missing: ids.length - found.length };
   };
 
   const rows: ActivityRow[] = [];
   for (const l of view.lots) {
+    const read = activities != null && !view.unread.has(l.key);
     rows.push({
       key: `in:${l.key}`,
       date: l.acquired,
@@ -433,12 +453,12 @@ export function activityRows(
       price: l.cost,
       gain: null,
       wealthfolio: l.activityIds.length
-        ? ref(l.activityIds)
+        ? ref(l.activityIds, read)
         : l.notTracked
           ? { state: "not-tracked" }
           : view.preHistory.has(l.key)
             ? { state: "opening" }
-            : activities
+            : read
               ? { state: "none" }
               : { state: "unknown" },
     });
@@ -455,7 +475,7 @@ export function activityRows(
         shares: s.shares,
         price: kind === "sale" || kind === "cover" ? s.sellPrice : null,
         gain: kind === "sale" || kind === "cover" ? Math.round((s.sellPrice - l.cost) * s.shares * 100) / 100 : null,
-        wealthfolio: s.activityId ? ref([s.activityId]) : s.beforeTracking ? { state: "before-history" } : s.cover ? (activities ? { state: "none" } : { state: "unknown" }) : { state: "by-hand" },
+        wealthfolio: s.activityId ? ref([s.activityId], read) : s.beforeTracking ? { state: "before-history" } : s.cover ? (read ? { state: "none" } : { state: "unknown" }) : { state: "by-hand" },
         ...(s.note ? { note: s.note } : {}),
         ...(view.washSales.has(s.id) ? { washSale: view.washSales.get(s.id)! } : {}),
       });
@@ -472,7 +492,7 @@ export function activityRows(
       shares: 0,
       price: null,
       gain: null,
-      wealthfolio: sp.activityId ? (activities ? ref([sp.activityId]) : { state: "unknown" }) : { state: "split", recordOnly: sp.recordOnly === true },
+      wealthfolio: sp.activityId ? (activities ? ref([byId.has(sp.activityId) ? sp.activityId : (activities.find((a) => a.type === "SPLIT" && sameSplitEvent(sp, a))?.id ?? sp.activityId)]) : { state: "unknown" }) : { state: "split", recordOnly: sp.recordOnly === true },
       ...(sp.recordOnly ? { note: "Records were already in post-split shares" } : sp.future ? { note: "Unvested vests and expected purchases restated too" } : {}),
     });
   }
@@ -482,22 +502,24 @@ export function activityRows(
 }
 
 /**
- * Splits to apply and to take back, from the account's SPLIT activities. A Wealthfolio split is known by
- * its activity id; one recorded in the addon matches an activity of the same symbol, date and ratio. A
- * split that came from Wealthfolio is taken back when its activity is gone or its ratio changed (a
- * changed one then comes back as new).
+ * Splits to apply and to take back, from the SPLIT activities. Wealthfolio records a split once per account,
+ * so activities of one symbol and ratio within days of each other are one split (`sameSplitEvent`). A Wealthfolio split is known by its
+ * activity id or by being that same split. One that came from Wealthfolio is taken back when no activity
+ * records it any more or its ratio changed (a changed one then comes back as new).
  */
-function splitChanges(lots: readonly Lot[], activities: readonly AccountActivity[] | null, known: readonly StockSplit[]): { newSplits: StockSplit[]; removedSplits: StockSplit[] } {
+export function splitChanges(lots: readonly Lot[], activities: readonly AccountActivity[] | null, known: readonly StockSplit[]): { newSplits: StockSplit[]; removedSplits: StockSplit[] } {
   if (!activities) return { newSplits: [], removedSplits: [] };
   const symbols = new Set(lots.map((l) => l.symbol));
   const found = activities.filter((a) => a.type === "SPLIT" && symbols.has(a.symbol) && a.ratio && a.ratio > 0 && a.ratio !== 1);
-  const byId = new Map(found.map((a) => [a.id, a]));
-  const removedSplits = known.filter((s) => s.activityId && byId.get(s.activityId)?.ratio !== s.ratio);
+  // By id whatever its symbol: a split is not gone because no lot has its symbol just now.
+  const byId = new Map(activities.filter((a) => a.type === "SPLIT").map((a) => [a.id, a]));
+  const removedSplits = known.filter((s) => s.activityId && byId.get(s.activityId)?.ratio !== s.ratio && !found.some((a) => sameSplitEvent(s, a)));
   const kept = known.filter((s) => !removedSplits.includes(s));
   const newSplits = found
-    .filter((a) => !kept.some((s) => (s.activityId ? s.activityId === a.id : s.symbol === a.symbol && s.date === a.date && s.ratio === a.ratio)))
+    .filter((a) => !kept.some((s) => s.activityId === a.id || sameSplitEvent(s, a)))
     .map((a) => ({ symbol: a.symbol, date: a.date, ratio: a.ratio!, activityId: a.id }))
-    .sort((a, b) => compareStrings(a.date, b.date));
+    .sort((a, b) => compareStrings(a.date, b.date))
+    .filter((s, i, all) => all.findIndex((x) => sameSplitEvent(x, s)) === i);
   return { newSplits, removedSplits };
 }
 

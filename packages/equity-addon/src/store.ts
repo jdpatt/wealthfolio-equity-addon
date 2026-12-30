@@ -13,16 +13,14 @@ import {
   setCoverActivity,
   setNotTracked,
   toActivityBasis,
-  wealthfolioTickers,
   yearOf,
   type ActivityPlanRow,
   type Award,
   type EsppOffering,
-  type Settings,
   type StockSplit,
 } from "equity-core";
 import { logDeliveries } from "./activities";
-import { refreshPricesFromRepo, type Runtime } from "./runtime";
+import type { Runtime } from "./runtime";
 import type { Actions } from "./ui/types";
 
 export interface StoreHooks {
@@ -57,11 +55,11 @@ export function createActions(runtime: Runtime, hooks: StoreHooks): Actions {
   /** Adds (or removes) activity ids on the vests/purchases behind each lot key. */
   const attach = (links: readonly { lotKeys: readonly string[]; activityId: string }[], op = attachActivity) =>
     update((r) => links.reduce((acc, l) => op(acc.awards, acc.offerings, l.lotKeys, l.activityId), r));
-  /** A planned row (today's shares, addon symbol) as Wealthfolio gets it: shares of its own date, current ticker. */
-  const toWealthfolio = (settings: Settings) => (r: ActivityPlanRow) => ({
-    ...toActivityBasis(r, settings.splits ?? []),
-    symbol: wealthfolioTickers(settings.tickers, r.symbol)[0]!,
-  });
+  /** Planned rows (today's shares) as Wealthfolio gets them: shares of their own date. */
+  const toWealthfolio = async (plan: readonly ActivityPlanRow[]) => {
+    const splits = (await repo.getSettings()).splits ?? [];
+    return plan.map((r) => toActivityBasis(r, splits));
+  };
 
   return {
     async applyLotChanges({ link = [], unlink = [], sales = [], covers = [] }) {
@@ -72,7 +70,7 @@ export function createActions(runtime: Runtime, hooks: StoreHooks): Actions {
       await afterWrite(false);
     },
     async logToWealthfolio(account, plan) {
-      const results = await logDeliveries(runtime.activities, account, plan.map(toWealthfolio(await repo.getSettings())), runtime.addonId);
+      const results = await logDeliveries(runtime.activities, account, await toWealthfolio(plan), runtime.addonId);
       // Deliveries link to their lots; a sell-to-cover SELL links to its vest's cover sale.
       await attach(results.filter((r, i) => r.activityId && !plan[i]!.coverOf).map((r) => ({ lotKeys: r.lotKeys, activityId: r.activityId! })));
       const covers = results.flatMap((r, i) => (r.activityId && plan[i]!.coverOf ? [{ vestId: plan[i]!.coverOf!, activityId: r.activityId }] : []));
@@ -82,7 +80,7 @@ export function createActions(runtime: Runtime, hooks: StoreHooks): Actions {
     },
     async sellInWealthfolio(account, row) {
       if (row.activityType !== "SELL" || row.lotKeys.length !== 1) throw new Error("A sale is written from one lot");
-      const [r] = await logDeliveries(runtime.activities, account, [toWealthfolio(await repo.getSettings())(row)], runtime.addonId);
+      const [r] = await logDeliveries(runtime.activities, account, await toWealthfolio([row]), runtime.addonId);
       if (!r?.activityId) throw new Error(`The sale was not written to ${account.name}: ${r?.error ?? "no activity returned"}`);
       const sale = { id: r.activityId, type: "SELL", symbol: row.symbol, date: row.date, quantity: row.quantity, unitPrice: row.unitPrice, comment: row.comment };
       await repo.upsertSales(applyAllocation(sale, [{ lotKey: row.lotKeys[0]!, shares: row.quantity }]));
@@ -129,7 +127,8 @@ export function createActions(runtime: Runtime, hooks: StoreHooks): Actions {
       }));
       await afterWrite(false);
     },
-    async saveAward(a) {
+    async saveAward(a, tickerWas) {
+      if (tickerWas) await repo.renameSymbols(new Map([[tickerWas, a.symbol]]));
       await repo.saveAward(a);
       await afterWrite(true);
       hooks.saved(`Saved award ${awardLabel(a)}.`);
@@ -138,7 +137,8 @@ export function createActions(runtime: Runtime, hooks: StoreHooks): Actions {
       await repo.deleteAward(id);
       await afterWrite(false);
     },
-    async saveOffering(o) {
+    async saveOffering(o, tickerWas) {
+      if (tickerWas) await repo.renameSymbols(new Map([[tickerWas, o.symbol]]));
       await repo.saveOffering(o);
       await afterWrite(true);
       hooks.saved(`Saved ESPP offering ${o.symbol} (${o.offeringDate}).`);
@@ -148,11 +148,8 @@ export function createActions(runtime: Runtime, hooks: StoreHooks): Actions {
       await afterWrite(false);
     },
     async saveSettings(s) {
-      const before = await repo.getSettings();
       await repo.saveSettings(s);
-      // A ticker changed: the price may come from another holding now.
-      if (JSON.stringify(before.tickers ?? {}) !== JSON.stringify(s.tickers ?? {})) await refreshPricesFromRepo(repo, runtime.prices, runtime.log);
-      else runtime.prices.reresolve(s.manualPrices);
+      runtime.prices.reresolve(s.manualPrices);
       await afterWrite(false);
       hooks.saved("Settings saved.");
     },

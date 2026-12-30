@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@wealthfolio/ui";
-import type { Award } from "equity-core";
+import { DEFAULT_PLAN_ID, planOf, type Award } from "equity-core";
 import { shown } from "../format";
 import {
   awardToForm,
@@ -15,13 +15,16 @@ import {
   vestsForPercent,
   withholdingBuckets,
   scheduleDifference,
+  switchPlan,
+  withholdingForPlan,
   type AwardForm,
+  type PlanDefaults,
   type PricingCtx,
 } from "../viewModel";
-import { ErrorList, Field, Notice, SelectField, submitOnEnter, FormFooter, useSave } from "./parts";
+import { ErrorList, Field, Notice, PlanField, SelectField, submitOnEnter, FormFooter, useSave, useTickerChange } from "./parts";
 
 /** Add (award = null) or edit an award, with the schedule helper. Remount per open so form state resets. */
-export function AwardDialog(p: { open: boolean; award: Award | null; pricing: PricingCtx; onClose: () => void; onSave: (a: Award) => Promise<void> }) {
+export function AwardDialog(p: { open: boolean; award: Award | null; pricing: PricingCtx; defaultsOf: (planId: string) => PlanDefaults; onClose: () => void; onSave: (a: Award, tickerWas?: string) => Promise<void> }) {
   return (
     <Dialog open={p.open} onOpenChange={(o) => !o && p.onClose()}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
@@ -31,12 +34,16 @@ export function AwardDialog(p: { open: boolean; award: Award | null; pricing: Pr
   );
 }
 
-function AwardFormBody({ award, pricing, onClose, onSave }: { award: Award | null; pricing: PricingCtx; onClose: () => void; onSave: (a: Award) => Promise<void> }) {
-  const [form, setForm] = useState<AwardForm>(() => (award ? awardToForm(award) : emptyAwardForm()));
+function AwardFormBody({ award, pricing, defaultsOf, onClose, onSave }: { award: Award | null; pricing: PricingCtx; defaultsOf: (planId: string) => PlanDefaults; onClose: () => void; onSave: (a: Award, tickerWas?: string) => Promise<void> }) {
+  const planPct = (planId: string) => planOf({ planId }, pricing.settings).withholding;
+  const [form, setForm] = useState<AwardForm>(() => (award ? awardToForm(award, pricing.settings) : emptyAwardForm(defaultsOf(DEFAULT_PLAN_ID).symbol, planPct(DEFAULT_PLAN_ID))));
   const { errors, setErrors, busy, run } = useSave();
   const [gen, setGen] = useState({ first: "", count: "16", pct: "6.25", months: "3" });
   const [genErr, setGenErr] = useState<string | null>(null);
   const patch = (x: Partial<AwardForm>) => setForm((f) => ({ ...f, ...x }));
+  const changePlan = (planId: string) =>
+    setForm((f) => ({ ...(award ? { ...f, planId } : switchPlan(f, planId, defaultsOf)), withholding: withholdingForPlan(f.withholding, planPct(f.planId), planPct(planId)) }));
+  const ticker = useTickerChange(award?.symbol, form.symbol, (award?.vests ?? []).some((v) => v.activityIds?.length || v.sellToCover?.activityId));
   const diff = scheduleDifference(form);
   const lockedIds = new Set((award?.vests ?? []).filter((v) => v.status === "confirmed" || v.status === "skipped").map((v) => v.id));
   const statusOf = (id: string) => award?.vests.find((v) => v.id === id)?.status ?? "new";
@@ -72,7 +79,7 @@ function AwardFormBody({ award, pricing, onClose, onSave }: { award: Award | nul
     const value = r.value;
     if (!value) return;
     await run(async () => {
-      await onSave(value);
+      await onSave(value, ticker.tickerWas);
       onClose();
     });
   };
@@ -86,6 +93,7 @@ function AwardFormBody({ award, pricing, onClose, onSave }: { award: Award | nul
       </DialogHeader>
 
       <div className="grid gap-3 sm:grid-cols-2">
+        <PlanField plans={pricing.settings.plans} value={form.planId} onChange={changePlan} />
         <Field label="Award ID (optional)" value={form.awardNumber} onChange={(v) => patch({ awardNumber: v })} placeholder="A-1001" hint="Shown as Award ID; blank uses an internal id" />
         <Field label="Symbol" value={form.symbol} onChange={(v) => patch({ symbol: v })} placeholder="ACME" />
         <Field label="Award date" type="date" value={form.grantDate} onChange={(v) => patch({ grantDate: v })} />
@@ -100,8 +108,10 @@ function AwardFormBody({ award, pricing, onClose, onSave }: { award: Award | nul
         />
       </div>
 
+      {ticker.field}
+
       <fieldset className="space-y-2">
-        <legend className="text-sm font-semibold">Withholding override (%)</legend>
+        <legend className="text-sm font-semibold">Withholding (%)</legend>
         <div className="grid gap-3 sm:grid-cols-3">
           {withholdingBuckets(pricing.settings).map((b) => (
             <Field
@@ -110,7 +120,6 @@ function AwardFormBody({ award, pricing, onClose, onSave }: { award: Award | nul
               type="number"
               value={form.withholding[b.key]}
               onChange={(v) => patch({ withholding: { ...form.withholding, [b.key]: v } })}
-              hint={`Blank uses the global ${pricing.settings.withholding[b.key]}%`}
             />
           ))}
         </div>

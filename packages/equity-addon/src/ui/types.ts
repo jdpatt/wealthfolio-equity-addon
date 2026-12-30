@@ -15,9 +15,10 @@ export interface Data {
 
 /** Mutations. Each rejects with the underlying error; callers show it with describeError(). */
 export interface Actions {
-  saveAward(a: Award): Promise<void>;
+  /** `tickerWas`: the stock's old symbol, renamed in every record and setting. */
+  saveAward(a: Award, tickerWas?: string): Promise<void>;
   deleteAward(id: string): Promise<void>;
-  saveOffering(o: EsppOffering): Promise<void>;
+  saveOffering(o: EsppOffering, tickerWas?: string): Promise<void>;
   deleteOffering(id: string): Promise<void>;
   saveSettings(s: Settings): Promise<void>;
   /** Replaces one vest inside an award (confirm, snooze, skip). */

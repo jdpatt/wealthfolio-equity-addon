@@ -37,18 +37,19 @@ Derived from `packages/equity-core/src` and `packages/equity-addon/src/viewModel
 
 - Three buckets, each a percent of the vest value: income tax (`incomeTaxPct`; US federal), regional tax (`regionalTaxPct`; US state) and social (`socialPct`; Social Security, Medicare and the like).
 - `Settings.withholdingLabels` names them; a blank name uses the default for the tax rules (`us`: Federal, State, Other; `none`: Income tax, Regional, Social).
-- `Settings.withholding` holds the global split. An award may override any bucket (`Award.withholding`); a blank bucket uses the global one. Each bucket and the total are 0 to 100.
+- Each plan holds a split (`EquityPlan.withholding`). An award may override any bucket (`Award.withholding`); the form starts at the plan's percents and stores only the ones changed, so the rest follow the plan. Each bucket and the total are 0 to 100.
 - Election = income tax + regional tax + social, a percent of gross shares.
 - Recording a vest stores its split (`VestEvent.withholding`), prefilled from the award's split in effect and editable to match the vest statement. A vest without one uses the award's split in effect.
 - Tax by bucket for a vest (`withholdingAmounts`, `TaxEvent.withheldSplit`) = vest value x each bucket's percent, to the cent. `TaxEvent.withheld` is the value of the shares withheld, so the two can differ by the rounding of withheld shares.
-- Withheld shares = shares x election, rounded to a whole number by the rounding rule (`nearest` half up, `floor`, `ceil`), then clamped to 0 to shares.
+- Withheld shares = shares x election, rounded to a whole number by the plan's rounding rule (`nearest` half up, `floor`, `ceil`), then clamped to 0 to shares.
 - Net shares = shares - withheld shares. Values use the vest FMV.
 - A confirmed vest uses its actuals: actual shares, actual FMV, actual shares withheld.
 
 ## Prices
 
-- Ticker alias (`Settings.tickers`, symbol -> tickers, current first): a symbol is looked up in Wealthfolio under each of its tickers, then under itself. Holdings and activities under any of them count as the symbol; the addon writes under the first. With none set, the symbol is its own ticker.
-- Current price: the newest quote of a held instrument (holdings across all accounts, case-insensitive symbol match, ticker aliases first); else your manual price; else none.
+- A symbol is the ticker Wealthfolio uses for the stock today. When you edit the symbol of an award or offering, the dialog asks whether the stock changed its ticker (the default when the record is linked) or only this record was wrong. A ticker change renames every award, offering and plan with the old symbol, and moves its splits, manual price, stored asset and accepted differences (`symbols.ts`); a correction changes only that record. Activities and holdings that Wealthfolio keeps under the old ticker still count: a ticker no record uses belongs to the symbol of the records linked to an activity under it (deposits, mapped sales, cover sales, applied splits).
+- 1.0.0 had a ticker alias per symbol (`Settings.tickers`). On start or import, records with one take the alias's current ticker as their symbol.
+- Current price: the newest quote of a held instrument (holdings across all accounts, case-insensitive symbol match); else your manual price; else none.
 - The asset last seen for each symbol is stored (`eq:assets`: asset id, currency, name; not indexed, not exported). Quotes are always read from Wealthfolio, never stored.
 - If holdings cannot be read (for example during a recalculation), quotes are read by the stored asset. If that also fails, the last quotes read stay in use until Wealthfolio finishes updating.
 - If the symbol is cleanly not held, the manual price comes before the stored asset's quotes.
@@ -56,12 +57,20 @@ Derived from `packages/equity-core/src` and `packages/equity-addon/src/viewModel
 - Price for a vest: dated today or earlier, the last close before the vest date (the prior trading day), else the manual price; a future vest uses the current price.
 - Overview, the Awards chart and table, Next vest and Coming up value shares at the current price.
 
-## Leave date
+## Exclude-after date
 
-- Optional. Forecast vests and forecast ESPP purchases dated after it are left out of totals, Next vest, Coming up and the tax snapshot. An event on the leave date is included.
-- The ESPP table still lists such purchases, flagged "After leave date"; the Awards chart draws such vests in a shaded region.
+- Optional (`Settings.leaveDate`, "Exclude after" in Settings), one for all plans; called the leave date below. Forecast vests and forecast ESPP purchases dated after it are left out of totals, Next vest, Coming up and the tax snapshot. An event on the leave date is included.
+- The ESPP table still lists such purchases, flagged "Excluded"; the Future vesting chart draws such vests in a shaded region.
 - Confirmed items are never left out.
 - The count of left-out vests is shown.
+
+## Plans
+
+- A plan (`Settings.plans`: id, name, symbol, account, RSU withholding split, rounding and tax method, ESPP lookback default) is one person's equity from one employer. There is always at least one; the first (id `default`) holds every award and offering without a `planId`, or whose plan no longer exists. Settings stored before plans become the first plan when read; their withholding and ESPP defaults apply to every plan without its own.
+- A new award or offering starts with its plan's symbol (when not set, that of the plan's latest record). An offering also starts with the plan's lookback default and the discount of its latest offering (else 15%). A plan added in Settings copies the first plan's withholding and ESPP defaults. Changing the plan of a new one updates the fields you haven't edited; an existing one keeps its values.
+- Totals, the exclude-after date, tax rules, withholding bucket names, prices, splits and wash sales are for the household. US wash-sale rules count a spouse's purchases.
+- Matching (links, deliveries, history start, sales, held check) runs once per account on that account's lots and activities (`accountViews.ts`). Plans that share an account are matched together. An account that can't be read leaves only its own lots unchecked.
+- A merge import keeps the plans already stored; a plan with the same id is replaced.
 
 ## Owned and unvested
 
@@ -105,7 +114,7 @@ Tax rules `us` only.
 ### Lots and the equity account
 
 - A lot is a confirmed vest (net shares, cost = FMV at vest) or a confirmed ESPP purchase (shares, cost = price paid). Lots of one RSU vest date and FMV form one delivery.
-- Equity account: the account your shares arrive in (Settings). It must be active and in transactions mode.
+- Equity account: the account your shares arrive in (its plan's, in Settings). It must be active and in transactions mode.
 - Held = lot shares - mapped sales and moves - sold before tracking. Realized gain = (sale price - cost) x shares over mapped sales; for ESPP the ordinary-income part is shown separately.
 
 ### Linking and logging
@@ -141,18 +150,19 @@ Tax rules `us` only.
 - `Settings.splits`; ratio = new shares per old share, effective on its date (shares acquired on the date are post-split). The addon keeps records in today's shares.
 - Applying a split scales vests and purchases dated before it, offering FMVs of offerings before it, and stored sales before it (shares x ratio, per-share prices / ratio). With "unvested too", forecast and awaiting vests, forecast purchases and award totals on or after the date as well. Recorded vests and purchases on or after the date are not changed.
 - Wealthfolio activities are read scaled by the product of later applied splits (lot-note counts too) and written back divided by it.
-- A SPLIT activity of a tracked symbol (ratio in its amount) not in `Settings.splits` is decided after a read from the equity account's holding. The held shares of the lots in the account are computed as recorded and as restated by the split:
+- A SPLIT activity of a tracked symbol (ratio in its amount) not in `Settings.splits` is decided after a read from the holdings of the equity accounts that record it. The held shares of the lots in the account are computed as recorded and as restated by the split:
   - only the restated figure matches Wealthfolio's holding: applied, with unvested restated;
   - only the current figure matches: kept with `recordOnly` (activities are scaled, records are not changed);
   - otherwise: a review item (Apply split, or "already in post-split shares"), holding back the held check for that symbol.
 - A split from Wealthfolio keeps its `activityId`. When that activity is gone or its ratio differs, the split is taken back (inverse applied unless undone or record-only) and dropped; a changed one is then handled as new. A split recorded in the addon matches a Wealthfolio SPLIT of the same symbol, date and ratio.
+- Wealthfolio records a split in each account. Activities of one symbol and ratio within 7 days of each other are one split, applied once; it is taken back only when every account has been read and none has it.
 - Undo applies the inverse and keeps the split with `undone`, so it is neither counted nor applied again; Apply again replaces it.
 
 ### Review items
 
 - Changes in Wealthfolio: after each read, a link to an activity no longer in the equity account, or a mapped sale whose SELL was deleted or changed (shares, date or type), becomes a review item to remove the link or mapping. A lot with more shares out than received is flagged.
 - Past ESPP purchases: a forecast purchase whose date has passed (and is not after the leave date). Record purchase asks for shares, purchase FMV and price paid (empty uses the discount and lookback price); "No purchase was made" marks it skipped and hides it.
-- Held check: after each read, per symbol, held shares of lots linked to the account or in its opening position are compared with Wealthfolio's holding there. A difference is raised only when the symbol has no open link, mapping or history item. "This difference is expected" stores both numbers (`reconcileAck`); it comes back if either changes.
+- Held check: after each read, per symbol, held shares of lots linked to the account or in its opening position are compared with Wealthfolio's holding there. A difference is raised only when the symbol has no open link, mapping or history item. "This difference is expected" stores both numbers (`reconcileAck`, per account); it comes back if either changes.
 - Mark as received: a skipped vest asks for its actuals (FMV must be above zero); a skipped ESPP purchase shows its values to confirm first.
 
 ## Storage

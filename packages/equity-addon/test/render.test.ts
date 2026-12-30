@@ -47,10 +47,12 @@ async function props(): Promise<OverviewProps> {
   const sync: Sync = {
     view,
     activities: null,
-    account: { state: "none" },
+    accounts: [{ state: "none" }],
+    accountName: () => null,
+    canLog: () => false,
     reading: false,
     busy: false,
-    todos: todoItems(view, needsInput(awards, TODAY), "Choose the account your vested and ESPP shares arrive in."),
+    todos: todoItems(view, needsInput(awards, TODAY), ["Choose the account your vested and ESPP shares arrive in."]),
     reviewOpen: true,
     setReviewOpen: noopFn,
     read: noopFn,
@@ -121,7 +123,7 @@ describe("tab render smoke", () => {
     expect(out).toContain("Timeline");
     expect(out).toContain("Vest income by year");
     expect(out).toMatch(/wash window/i);
-    expect(out).toContain("after leave date"); // the fixture sets a leave date and has later vests
+    expect(out).toMatch(/xcludes \d+ vests? after/); // the fixture sets a date and has later vests
     expect(out).not.toContain("What-if");
   });
 
@@ -140,7 +142,7 @@ describe("tab render smoke", () => {
 
   it("Overview: review list asks for the account and lists deliveries not in Wealthfolio", async () => {
     const out = html(OverviewTab, await props());
-    expect(out).toContain("Choose the account your vested and ESPP shares arrive in.");
+    expect(out).toContain(["Choose the account your vested and ESPP shares arrive in."]);
     expect(out).toContain("Open Settings");
     expect(out).toContain("Not in Wealthfolio");
     expect(out).toContain("Choose the equity account first");

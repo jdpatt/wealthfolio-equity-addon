@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { addMonths, awardLabel, DEFAULT_SETTINGS, EquityRepository, ValueTooLargeError, confirmVest, type Award, type EsppOffering, type Settings, type VestEvent } from "equity-core";
+import { addMonths, awardLabel, DEFAULT_SETTINGS, EquityRepository, ValueTooLargeError, confirmVest, type Award, type EsppOffering, type EquityPlan, type Settings, type VestEvent } from "equity-core";
 import {
   electionFor,
-  electionText,
   formToSettings,
   paidPrice,
   recordPurchase,
   recordVest,
   withholdingText,
+  newPlanRow,
+  planToRow,
+  type PlanRow,
   type SettingsForm,
   parseWithholding,
   withholdingFor,
@@ -68,6 +70,8 @@ const prices: PriceMap = {
     assetId: "x",
   },
 };
+const PLAN = DEFAULT_SETTINGS.plans[0]!;
+const onPlan = (over: Partial<EquityPlan>): Partial<Settings> => ({ plans: [{ ...PLAN, ...over }] });
 const ctx = (over: Partial<Settings> = {}): PricingCtx => ({ today: TODAY, prices, settings: { ...DEFAULT_SETTINGS, ...over } });
 
 describe("dates and numbers", () => {
@@ -151,8 +155,8 @@ describe("award form", () => {
     const a = r.value!;
     expect(a.symbol).toBe("ACME");
     expect(a.id).toBe("award-acme-id");
-    expect(a.withholding).toEqual({ incomeTaxPct: 22, regionalTaxPct: 8 }); // blank "other" uses the global one
-    expect(awardToForm(a).withholding).toEqual({ incomeTaxPct: "22", regionalTaxPct: "8", socialPct: "" });
+    expect(a.withholding).toEqual({ regionalTaxPct: 8 }); // 22 is the plan's, blank "other" uses it too
+    expect(awardToForm(a, ctx().settings).withholding).toEqual({ incomeTaxPct: "22", regionalTaxPct: "8", socialPct: "0" });
     expect(a.vests.map((v) => v.id)).toEqual(["v1", "v2"]);
     expect(a.vests[0]).toMatchObject({ status: "awaiting-confirmation", estFmv: 44, estSharesWithheld: 15, estNetShares: 35 });
     expect(a.vests[1]!.status).toBe("forecast");
@@ -161,14 +165,14 @@ describe("award form", () => {
   it("keeps an optional award number through the form and omits it when blank", () => {
     const withNumber = formToAward({ ...base(), awardNumber: " A-1001 ", rows: [] }, null, ctx(), (p) => `${p}-id`).value!;
     expect(withNumber.awardNumber).toBe("A-1001");
-    expect(awardToForm(withNumber).awardNumber).toBe("A-1001");
+    expect(awardToForm(withNumber, ctx().settings).awardNumber).toBe("A-1001");
     expect("awardNumber" in formToAward({ ...base(), rows: [] }, null, ctx()).value!).toBe(false);
   });
 
   it("keeps an optional info-only FMV basis through the form and omits it when blank", () => {
     const withBasis = formToAward({ ...base(), fmvBasis: " Closing price on vest date ", rows: [] }, null, ctx()).value!;
     expect(withBasis.fmvBasis).toBe("Closing price on vest date");
-    expect(awardToForm(withBasis).fmvBasis).toBe("Closing price on vest date");
+    expect(awardToForm(withBasis, ctx().settings).fmvBasis).toBe("Closing price on vest date");
     expect("fmvBasis" in formToAward({ ...base(), rows: [] }, null, ctx()).value!).toBe(false);
   });
 
@@ -189,7 +193,7 @@ describe("award form", () => {
   it("keeps confirmed vests (actuals intact) when editing, but lets date and shares change", () => {
     const first = formToAward({ ...base(), rows: [{ id: "v1", vestDate: "2026-11-30", shares: "50" }] }, null, ctx(), (p) => p).value!;
     const confirmed: Award = { ...first, vests: [confirmVest(first.vests[0]!, { shares: 48, fmv: 45, sharesWithheld: 11 })] };
-    const form = { ...awardToForm(confirmed), rows: [{ id: "v1", vestDate: "2026-11-29", shares: "50" }] };
+    const form = { ...awardToForm(confirmed, ctx().settings), rows: [{ id: "v1", vestDate: "2026-11-29", shares: "50" }] };
     const edited = formToAward(form, confirmed, ctx()).value!;
     expect(edited.vests[0]).toMatchObject({ status: "confirmed", actualShares: 48, actualFmv: 45, actualSharesWithheld: 11, vestDate: "2026-11-29" });
   });
@@ -197,7 +201,7 @@ describe("award form", () => {
   it("keeps a snooze when the date is unchanged", () => {
     const first = formToAward({ ...base(), rows: [{ id: "v1", vestDate: "2026-11-30", shares: "50" }] }, null, ctx(), (p) => p).value!;
     const snoozed: Award = { ...first, vests: [snoozeVest(first.vests[0]!, TODAY)] };
-    const edited = formToAward(awardToForm(snoozed), snoozed, ctx()).value!;
+    const edited = formToAward(awardToForm(snoozed, ctx().settings), snoozed, ctx()).value!;
     expect(edited.vests[0]!.snoozedUntil).toBe("2026-12-09");
   });
 
@@ -289,7 +293,7 @@ describe("awardLabel", () => {
 });
 
 describe("withholding split", () => {
-  const s = { ...DEFAULT_SETTINGS, withholding: { incomeTaxPct: 22, regionalTaxPct: 4.5, socialPct: 7.65 } };
+  const s = { ...DEFAULT_SETTINGS, ...onPlan({ withholding: { incomeTaxPct: 22, regionalTaxPct: 4.5, socialPct: 7.65 } }) };
   it("the election is the sum of the award's split, each bucket overridable", () => {
     expect(electionFor(mkAward({ id: "a", vests: [] }), s)).toBe(34.15);
     expect(withholdingFor(mkAward({ id: "a", vests: [], withholding: { incomeTaxPct: 37 } }), s)).toEqual({ incomeTaxPct: 37, regionalTaxPct: 4.5, socialPct: 7.65 });
@@ -303,8 +307,8 @@ describe("withholding split", () => {
 describe("vestRow", () => {
   it("uses the per-award election override and the rounding rule", () => {
     const v = mkVest("a", "2027-03-01");
-    expect(vestRow(mkAward({ id: "a", vests: [v], withholding: { incomeTaxPct: 20, regionalTaxPct: 5.5 } }), v, ctx({ roundingRule: "floor" })).withheld).toBe(25);
-    expect(vestRow(mkAward({ id: "a", vests: [v], withholding: { socialPct: 3.5 } }), v, ctx({ roundingRule: "ceil" })).withheld).toBe(26);
+    expect(vestRow(mkAward({ id: "a", vests: [v], withholding: { incomeTaxPct: 20, regionalTaxPct: 5.5 } }), v, ctx(onPlan({ roundingRule: "floor" }))).withheld).toBe(25);
+    expect(vestRow(mkAward({ id: "a", vests: [v], withholding: { socialPct: 3.5 } }), v, ctx(onPlan({ roundingRule: "ceil" }))).withheld).toBe(26);
   });
   it("gives null values when no price exists", () => {
     const v = mkVest("a", "2027-03-01");
@@ -572,7 +576,7 @@ describe("esppStatus and esppRows", () => {
 });
 
 describe("expectedPurchases", () => {
-  const f = { ...emptyEsppForm(), offeringDate: "2026-02-01", purchases: [{ id: "a", purchaseDate: "2026-08-01", purchaseFmv: "50", price: "", shares: "10", status: "confirmed" as const }] };
+  const f = { ...emptyEsppForm({ symbol: "", discountPct: "15", lookback: true }), offeringDate: "2026-02-01", purchases: [{ id: "a", purchaseDate: "2026-08-01", purchaseFmv: "50", price: "", shares: "10", status: "confirmed" as const }] };
   it("adds one per period, skipping existing and past dates, seeded from the latest purchase", () => {
     const rows = expectedPurchases(f, { lengthMonths: 24, everyMonths: 6, today: "2026-12-04" }, () => "n");
     expect(rows.map((r) => r.purchaseDate)).toEqual(["2027-02-01", "2027-08-01", "2028-02-01"]);
@@ -586,7 +590,7 @@ describe("expectedPurchases", () => {
 
 describe("ESPP form", () => {
   const form = () => ({
-    ...emptyEsppForm(),
+    ...emptyEsppForm({ symbol: "", discountPct: "15", lookback: true }),
     symbol: "acme",
     offeringDate: "2026-11-01",
     offeringFmv: "40",
@@ -702,65 +706,69 @@ describe("describeError", () => {
 });
 
 describe("formToSettings", () => {
+  const plan = (over: Partial<PlanRow> = {}): PlanRow => ({ ...planToRow(PLAN), ...over });
   const form = (over: Partial<SettingsForm> = {}): SettingsForm => ({
     leave: "",
     taxRules: "us",
-    withholding: withholdingText(DEFAULT_SETTINGS.withholding),
     labels: { incomeTax: "", regionalTax: "", social: "" },
-    rounding: DEFAULT_SETTINGS.roundingRule,
-    taxMethod: "withhold",
     manual: [],
-    lookback: DEFAULT_SETTINGS.esppLookback,
-    refund: DEFAULT_SETTINGS.esppRefundOnLeave,
-    accountId: null,
-    tickerText: {},
+    plans: [plan()],
     rsuWindow: "5",
     esppWindow: "5",
     ...over,
   });
-  it("builds settings from the fields, keeping symbol-only tickers out", () => {
+  it("builds settings from the fields", () => {
     const r = formToSettings(
-      form({ leave: "2027-06-30", manual: [{ symbol: " acme ", price: "12.5", currency: "eur" }, { symbol: "", price: "", currency: "" }], tickerText: { ACME: "ACME", INIT: "init, init.l" }, labels: { incomeTax: " Fed ", regionalTax: "", social: "" } }),
+      form({ leave: "2027-06-30", manual: [{ symbol: " acme ", price: "12.5", currency: "eur" }, { symbol: "", price: "", currency: "" }], labels: { incomeTax: " Fed ", regionalTax: "", social: "" } }),
       DEFAULT_SETTINGS,
-      ["ACME", "INIT"],
     );
     expect(r.errors).toEqual([]);
-    expect(r.value).toMatchObject({ leaveDate: "2027-06-30", manualPrices: { ACME: 12.5 }, manualCurrencies: { ACME: "EUR" }, tickers: { INIT: ["INIT", "INIT.L"] }, withholdingLabels: { incomeTax: "Fed" } });
+    expect(r.value).toMatchObject({ leaveDate: "2027-06-30", manualPrices: { ACME: 12.5 }, manualCurrencies: { ACME: "EUR" }, withholdingLabels: { incomeTax: "Fed" } });
   });
   it("reports every bad field", () => {
-    const r = formToSettings(form({ leave: "nope", rsuWindow: "61", manual: [{ symbol: "X", price: "-1", currency: "" }], tickerText: { A: "B", B: "B" } }), DEFAULT_SETTINGS, ["A", "B"]);
+    const r = formToSettings(form({ leave: "nope", rsuWindow: "61", manual: [{ symbol: "X", price: "-1", currency: "" }] }), DEFAULT_SETTINGS);
     expect(r.value).toBeUndefined();
     expect(r.errors).toEqual([
-      "Leave date must be a valid date.",
+      "Exclude after must be a valid date.",
       'Manual price for "X" needs a symbol and a price of zero or more.',
       "RSU match window must be a whole number of days from 0 to 60.",
-      "Ticker B can't belong to both B and A.",
     ]);
   });
-  it("totals the election, or a dash while a field isn't a number", () => {
-    expect(electionText({ incomeTaxPct: "22", regionalTaxPct: "5.5", socialPct: "0" })).toBe("27.5%");
-    expect(electionText({ incomeTaxPct: "x", regionalTaxPct: "0", socialPct: "0" })).toBe("-");
+  it("keeps each plan's withholding and ESPP defaults; a new plan starts from the first's", () => {
+    const first = plan({ withholding: { incomeTaxPct: "30", regionalTaxPct: "5", socialPct: "0" }, rounding: "floor", taxMethod: "sell-to-cover", lookback: false });
+    const added = newPlanRow([first]);
+    expect(added).toMatchObject({ name: "Plan 2", accountId: null, withholding: first.withholding });
+    const plans = formToSettings(form({ plans: [first, { ...added, rounding: "ceil" }] }), DEFAULT_SETTINGS).value!.plans;
+    expect(plans[0]).toEqual({ ...PLAN, withholding: { incomeTaxPct: 30, regionalTaxPct: 5, socialPct: 0 }, roundingRule: "floor", rsuTaxMethod: "sell-to-cover", esppLookback: false });
+    expect(plans[1]).toEqual({ ...plans[0], id: added.id, name: "Plan 2", roundingRule: "ceil" });
+    const bad = { incomeTaxPct: "101", regionalTaxPct: "0", socialPct: "0" };
+    expect(formToSettings(form({ plans: [plan(), plan({ id: "b", name: "Sam", withholding: bad })] }), DEFAULT_SETTINGS).errors).toEqual(["Sam: Federal withholding must be between 0 and 100."]);
+  });
+  it("stores a plan's symbol", () => {
+    expect(formToSettings(form({ plans: [plan(), plan({ id: "b", name: "Sam", symbol: " init " })] }), DEFAULT_SETTINGS).value!.plans.map((p) => p.symbol)).toEqual(["", "INIT"]);
+  });
+  it("needs a different name for each plan", () => {
+    expect(formToSettings(form({ plans: [plan(), plan({ id: "b", name: " default plan " }), plan({ id: "c", name: " " })] }), DEFAULT_SETTINGS).errors.length).toBe(2);
   });
 });
 
 describe("recordVest", () => {
-  const form = { shares: "100", fmv: "50", withheld: "30", coverPrice: "", withholding: withholdingText(DEFAULT_SETTINGS.withholding) };
+  const form = { shares: "100", fmv: "50", withheld: "30", coverPrice: "", withholding: withholdingText(PLAN.withholding) };
   it("confirms the vest, clearing the snooze", () => {
     const v = { ...mkVest("a", "2026-11-01"), status: "awaiting-confirmation" as const, snoozedUntil: "2026-12-20" };
-    const r = recordVest(v, form, { ...DEFAULT_SETTINGS, rsuTaxMethod: "withhold" }).value!;
-    expect(r).toMatchObject({ status: "confirmed", withholding: DEFAULT_SETTINGS.withholding });
+    const r = recordVest(v, form, DEFAULT_SETTINGS, "withhold").value!;
+    expect(r).toMatchObject({ status: "confirmed", withholding: PLAN.withholding });
     expect(r.snoozedUntil).toBeUndefined();
     expect(r.sellToCover).toBeUndefined();
   });
   it("keeps a sell-to-cover sale under that method, with an optional price", () => {
     const v = mkVest("a", "2026-11-01");
-    const cover = { ...DEFAULT_SETTINGS, rsuTaxMethod: "sell-to-cover" as const };
-    expect(recordVest(v, form, cover).value!.sellToCover).toEqual({});
-    expect(recordVest(v, { ...form, coverPrice: "51" }, cover).value!.sellToCover).toEqual({ price: 51 });
-    expect(recordVest(v, { ...form, coverPrice: "0" }, cover).errors).toEqual(["Sale price must be more than zero, or empty to use the FMV."]);
+    expect(recordVest(v, form, DEFAULT_SETTINGS, "sell-to-cover").value!.sellToCover).toEqual({});
+    expect(recordVest(v, { ...form, coverPrice: "51" }, DEFAULT_SETTINGS, "sell-to-cover").value!.sellToCover).toEqual({ price: 51 });
+    expect(recordVest(v, { ...form, coverPrice: "0" }, DEFAULT_SETTINGS, "sell-to-cover").errors).toEqual(["Sale price must be more than zero, or empty to use the FMV."]);
   });
   it("rejects more withheld than actual shares", () => {
-    expect(recordVest(mkVest("a", "2026-11-01"), { ...form, withheld: "101" }, DEFAULT_SETTINGS).errors).toEqual(["Withheld shares cannot exceed actual shares."]);
+    expect(recordVest(mkVest("a", "2026-11-01"), { ...form, withheld: "101" }, DEFAULT_SETTINGS, "withhold").errors).toEqual(["Withheld shares cannot exceed actual shares."]);
   });
 });
 

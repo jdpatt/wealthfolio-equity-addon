@@ -2,7 +2,7 @@
  * The Overview's review list, in the style of Wealthfolio's activity review: a slim amber banner while
  * anything needs the owner, and one list (collapsed until Review is clicked) with a main action per row.
  */
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import {
   Alert,
   AlertAction,
@@ -66,9 +66,9 @@ export function ReviewBanner({ sync }: { sync: Sync }) {
 export function ReviewPanel({ sync }: { sync: Sync }) {
   const [showHidden, setShowHidden] = useState(false);
   if (!sync.reviewOpen) return null;
-  const { todos, account, view } = sync;
-  const canLog = account.state === "ok";
-  const ready = loggable(view.pending);
+  const { todos, view } = sync;
+  const accounts = sync.accounts.flatMap((a) => (a.state === "ok" ? [a.account] : []));
+  const ready = loggable(view.pending).filter(sync.canLog);
   const hidden = view.notTracked;
 
   return (
@@ -80,11 +80,11 @@ export function ReviewPanel({ sync }: { sync: Sync }) {
           aside={
             <div className="flex items-center gap-2">
               {ready.length > 1 ? (
-                <Button size="sm" disabled={!canLog || sync.busy} onClick={() => sync.log(ready)}>
+                <Button size="sm" disabled={sync.busy} onClick={() => sync.log(ready)}>
                   Log {ready.length} without a match
                 </Button>
               ) : null}
-              <Button size="sm" variant="outline" onClick={sync.read} disabled={account.state !== "ok" || sync.reading}>
+              <Button size="sm" variant="outline" onClick={sync.read} disabled={accounts.length === 0 || sync.reading}>
                 <Icons.Refresh className="size-4" aria-hidden="true" />
                 {sync.reading ? "Reading..." : "Check again"}
               </Button>
@@ -95,12 +95,17 @@ export function ReviewPanel({ sync }: { sync: Sync }) {
           }
         />
         <p className="text-muted-foreground text-xs">
-          {account.state === "ok" ? (
+          {accounts.length ? (
             <>
-              Equity account:{" "}
-              <button type="button" className="underline" onClick={sync.openAccount}>
-                {account.account.name}
-              </button>
+              {accounts.length === 1 ? "Equity account" : "Equity accounts"}:{" "}
+              {accounts.map((a, i) => (
+                <Fragment key={a.id}>
+                  {i ? ", " : ""}
+                  <button type="button" className="underline" onClick={() => sync.openAccount(a.id)}>
+                    {a.name}
+                  </button>
+                </Fragment>
+              ))}
               .{" "}
               <button type="button" className="underline" onClick={sync.openSettings}>
                 Change in Settings
@@ -123,7 +128,7 @@ export function ReviewPanel({ sync }: { sync: Sync }) {
             </TableHeader>
             <TableBody>
               {todos.map((t) => (
-                <TodoRow key={t.key} t={t} sync={sync} canLog={canLog} />
+                <TodoRow key={t.key} t={t} sync={sync} />
               ))}
             </TableBody>
           </Table>
@@ -154,8 +159,9 @@ export function ReviewPanel({ sync }: { sync: Sync }) {
   );
 }
 
-function TodoRow({ t, sync, canLog }: { t: TodoItem; sync: Sync; canLog: boolean }) {
-  const { what, detail, shares, primary, menu } = describe(t, sync, canLog);
+function TodoRow({ t, sync }: { t: TodoItem; sync: Sync }) {
+  const { what, detail, shares, primary, menu } = describe(t, sync);
+  const account = sync.accountName(t);
   return (
     <TableRow className="bg-warning/5">
       <TableCell className="relative">
@@ -169,6 +175,7 @@ function TodoRow({ t, sync, canLog }: { t: TodoItem; sync: Sync; canLog: boolean
       <TableCell className="text-sm">
         {what}
         {detail ? <div className="text-muted-foreground text-xs">{detail}</div> : null}
+        {account ? <div className="text-muted-foreground text-xs">Account: {account}</div> : null}
       </TableCell>
       <TableCell className="text-end tabular-nums">{shares == null ? "" : fmtShares(shares)}</TableCell>
       <TableCell>
@@ -193,7 +200,7 @@ interface Described {
   menu: MenuAction[];
 }
 
-function describe(t: TodoItem, sync: Sync, canLog: boolean): Described {
+function describe(t: TodoItem, sync: Sync): Described {
   switch (t.kind) {
     case "setup":
       return { what: t.text, primary: { label: "Open Settings", onClick: sync.openSettings }, menu: [] };
@@ -212,11 +219,12 @@ function describe(t: TodoItem, sync: Sync, canLog: boolean): Described {
       return {
         what: `${t.before.lots.length} vests and purchases from before the account's history`,
         detail: `Say which made up the ${fmtShares(t.before.openingShares)} shares the account starts with`,
-        primary: { label: "Enter shares", onClick: () => sync.editBeforeHistory(t.symbol) },
+        primary: { label: "Enter shares", onClick: () => sync.editBeforeHistory(t.before) },
         menu: [],
       };
     case "delivery": {
       const { group: g, candidates } = t.pending;
+      const canLog = sync.canLog(g);
       const kind = LOT_LABEL[g.type].long;
       const label = `The ${fmtDate(g.date)} ${LOT_LABEL[g.type].noun}`;
       const keys = g.lots.map((l) => l.key);
@@ -292,13 +300,15 @@ function describe(t: TodoItem, sync: Sync, canLog: boolean): Described {
         primary: { label: "Apply split", onClick: () => sync.openSplit(t.split) },
         menu: [{ label: "Records are already in post-split shares", onClick: () => sync.noteSplit(t.split) }],
       };
-    case "reconcile":
+    case "reconcile": {
+      const id = t.accountId;
       return {
         what: `This addon counts ${fmtShares(t.addon)} ${t.symbol} in the equity account; Wealthfolio holds ${fmtShares(t.wealthfolio)}`,
         detail: "A sale, transfer or deposit may be missing on one side. Check the account's activities.",
-        primary: { label: "Open account", onClick: sync.openAccount },
-        menu: [{ label: "This difference is expected", onClick: () => sync.acceptDifference(t.symbol, t.addon, t.wealthfolio) }],
+        ...(id ? { primary: { label: "Open account", onClick: () => sync.openAccount(id) } } : {}),
+        menu: [{ label: "This difference is expected", onClick: () => sync.acceptDifference(t) }],
       };
+    }
     case "stale-sale":
       return {
         what: "A mapped sale or transfer out changed in Wealthfolio",

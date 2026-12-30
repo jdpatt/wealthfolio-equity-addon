@@ -11,10 +11,10 @@ import {
   TableHeader,
   TableRow,
 } from "@wealthfolio/ui";
-import { awardLabel, isGone, type Award } from "equity-core";
+import { awardLabel, isGone, type Award, type Settings } from "equity-core";
 import { fmtCurrency, fmtDate, fmtPrice, fmtShares } from "../format";
 import { awardShareSplit, unvestedRows, type UnvestedRow } from "../viewModel";
-import { CardHeading, useHideSold } from "./parts";
+import { CardHeading, PlanNote, useHideSold } from "./parts";
 import { ActionsMenu } from "./menus";
 import { GainCell, lotGain, LotStatus } from "./lotStatus";
 import type { Sync } from "./sync";
@@ -38,7 +38,7 @@ export function AwardsTab({ data, pricing, open, sync }: TabProps) {
   return (
     <div className="space-y-4">
       <VestedCard awards={data.awards} sync={sync} us={data.settings.taxRules === "us"} />
-      <AwardList awards={data.awards} upcoming={view.rows} open={open} />
+      <AwardList settings={data.settings} awards={data.awards} upcoming={view.rows} open={open} />
     </div>
   );
 }
@@ -125,7 +125,7 @@ function AwardMenu({ award, open }: { award: Award; open: Openers }) {
 }
 
 /** `upcoming`: forecast vests (leave date applied); each award's open under its row. */
-function AwardList({ awards, upcoming, open }: { awards: readonly Award[]; upcoming: readonly UnvestedRow[]; open: Openers }) {
+function AwardList({ settings, awards, upcoming, open }: { settings: Settings; awards: readonly Award[]; upcoming: readonly UnvestedRow[]; open: Openers }) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const toggle = (id: string) =>
     setExpanded((cur) => {
@@ -179,6 +179,7 @@ function AwardList({ awards, upcoming, open }: { awards: readonly Award[]; upcom
                     </TableCell>
                     <TableCell>
                       {awardLabel(a)}
+                      <PlanNote rec={a} settings={settings} />
                       {a.notes ? <div className="text-muted-foreground text-xs">{a.notes}</div> : null}
                       {a.fmvBasis ? <div className="text-muted-foreground text-xs">FMV basis: {a.fmvBasis}</div> : null}
                     </TableCell>

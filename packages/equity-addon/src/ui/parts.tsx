@@ -21,6 +21,8 @@ import {
   SelectValue,
   Switch,
 } from "@wealthfolio/ui";
+import { planOf, type EquityPlan, type PlanRef, type Settings } from "equity-core";
+import { normSymbol } from "../prices";
 import { describeError } from "../viewModel";
 
 /** Small uppercase label above a card title (as on the goal page). */
@@ -103,6 +105,46 @@ export function Field(p: {
 interface Option<T extends string> {
   value: T;
   label: string;
+}
+
+/** Which plan an award or offering belongs to: the first unless chosen. Nothing while there is only one. */
+export function PlanField({ plans, value, onChange }: { plans: readonly EquityPlan[]; value: string; onChange: (planId: string) => void }) {
+  if (plans.length < 2) return null;
+  return (
+    <SelectField
+      label="Plan"
+      value={plans.some((p) => p.id === value) ? value : plans[0]!.id}
+      options={plans.map((p) => ({ value: p.id, label: p.name }))}
+      onChange={onChange}
+      hint="Sets the account, symbol and defaults (Settings)"
+    />
+  );
+}
+
+/**
+ * Shown when an existing record's symbol is edited: a new ticker for the same stock, or a correction of this record only?
+ * Starts as a new ticker when the record is linked to Wealthfolio, since the link already says which stock it is.
+ */
+export function useTickerChange(was: string | undefined, now: string, linked: boolean): { tickerWas: string | undefined; field: ReactNode } {
+  const [choice, setChoice] = useState(linked);
+  const to = normSymbol(now);
+  if (!was || !to || to === was) return { tickerWas: undefined, field: null };
+  return {
+    tickerWas: choice ? was : undefined,
+    field: (
+      <SwitchField
+        label={`${was} changed its ticker to ${to}`}
+        checked={choice}
+        onChange={setChoice}
+        hint={choice ? `Every ${was} award and offering becomes ${to}, with its splits and manual price. Links stay.` : `Only this one becomes ${to}, because ${was} was the wrong stock.`}
+      />
+    ),
+  };
+}
+
+/** The name of a record's plan, under its title; nothing while there is only one. */
+export function PlanNote({ rec, settings }: { rec: PlanRef; settings: Settings }) {
+  return settings.plans.length > 1 ? <div className="text-muted-foreground text-xs">Plan: {planOf(rec, settings).name}</div> : null;
 }
 
 export function SelectField<T extends string>(p: {

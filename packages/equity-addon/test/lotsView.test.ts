@@ -84,7 +84,7 @@ describe("not tracked and the review list", () => {
     const awaiting = vest("w1", "2025-12-01", "awaiting-confirmation");
     const awards: Award[] = [{ ...AWARDS[0]!, vests: [...AWARDS[0]!.vests, awaiting] }];
     const v = lotsView({ awards, offerings: OFFERINGS, sales: [] }, null, () => 100, "2026-01-01");
-    const items = todoItems(v, [{ award: awards[0]!, vest: awaiting }], "Choose an account");
+    const items = todoItems(v, [{ award: awards[0]!, vest: awaiting }], ["Choose an account"]);
     expect(items.map((t) => t.kind)).toEqual(["setup", "vesting", "delivery", "skipped"]);
     expect(items.map((t) => ("date" in t ? t.date : null))).toEqual([null, "2025-12-01", "2025-03-15", "2025-09-15"]);
   });
@@ -103,7 +103,7 @@ describe("changes in Wealthfolio", () => {
       ["sell-changed", "Wealthfolio now shows 60 shares; 70 are mapped"],
       ["sell-gone", "The sale is no longer in Wealthfolio"],
     ]);
-    expect(todoItems(v, [], null).filter((t) => t.kind.startsWith("stale")).length).toBe(3);
+    expect(todoItems(v, [], []).filter((t) => t.kind.startsWith("stale")).length).toBe(3);
   });
 });
 
@@ -123,7 +123,7 @@ describe("0.4", () => {
     const acts = [early, act("w-1", "TRANSFER_IN", "2025-03-15", 40)];
     const v = lotsView({ awards, offerings: [], sales: [] }, acts, () => 100, "2026-01-01");
     expect(v.partial.map((p) => [p.group.date, p.linkedShares])).toEqual([["2025-03-15", 40]]);
-    expect(todoItems(v, [], null).map((t) => t.kind)).toEqual(["partial"]);
+    expect(todoItems(v, [], []).map((t) => t.kind)).toEqual(["partial"]);
     const full = lotsView({ awards: [{ ...awards[0]!, vests: [vest("a1", "2025-03-15", "confirmed", { activityIds: ["w-1", "w-2"] })] }], offerings: [], sales: [] }, [...acts, act("w-2", "TRANSFER_IN", "2025-03-18", 30)], () => 100, "2026-01-01");
     expect(full.partial).toEqual([]);
   });
@@ -133,7 +133,7 @@ describe("0.4", () => {
     const offerings: EsppOffering[] = [{ id: "o1", symbol: "ACME", offeringDate: "2025-01-01", offeringFmv: 40, discountPct: 15, lookback: true, purchases: [purchase("p1", "2025-06-30"), purchase("p2", "2025-12-31"), purchase("p3", "2026-06-30")] }];
     const v = lotsView(data([], offerings), null, () => 100, "2026-01-01", { leaveDate: "2025-10-01" });
     expect(v.duePurchases.map((d) => d.purchase.id)).toEqual(["p1"]);
-    expect(todoItems(v, [], null).filter((t) => t.kind === "purchase").map((t) => t.key)).toEqual(["purchase:p1"]);
+    expect(todoItems(v, [], []).filter((t) => t.kind === "purchase").map((t) => t.key)).toEqual(["purchase:p1"]);
   });
 
   it("a mapped transfer out shows as moved; a SELL in its place is stale", () => {
@@ -149,14 +149,14 @@ describe("0.4", () => {
   it("held check compares linked lots with the holding, honors an accepted difference, and waits for open items", () => {
     const acts = [act("w-1", "TRANSFER_IN", "2025-03-15", 70), act("w-2", "TRANSFER_IN", "2025-06-15", 70)];
     const v = lotsView({ awards: [{ ...AWARDS[0]!, vests: [vest("a1", "2025-03-15", "confirmed", { activityIds: ["w-1"] }), AWARDS[0]!.vests[1]!] }], offerings: [], sales: [] }, acts, () => 100, "2026-01-01");
-    expect(heldMismatches(v, new Map([["ACME", 140]]), {})).toEqual([]);
-    const diff = heldMismatches(v, new Map([["ACME", 100]]), {});
+    expect(heldMismatches(v, new Map([["ACME", 140]]), () => undefined)).toEqual([]);
+    const diff = heldMismatches(v, new Map([["ACME", 100]]), () => undefined);
     expect(diff).toEqual([{ symbol: "ACME", addon: 140, wealthfolio: 100 }]);
-    expect(heldMismatches(v, new Map([["ACME", 100]]), { ACME: "140|100" })).toEqual([]);
-    expect(todoItems(v, [], null, diff).map((t) => t.kind)).toEqual(["reconcile"]);
+    expect(heldMismatches(v, new Map([["ACME", 100]]), () => "140|100")).toEqual([]);
+    expect(todoItems(v, [], [], diff).map((t) => t.kind)).toEqual(["reconcile"]);
     // With a delivery still pending for ACME, the difference is not raised separately.
     const pending = lotsView(data(), [act("w-0", "BUY", "2024-01-02", 1), act("w-2", "TRANSFER_IN", "2025-06-15", 70)], () => 100, "2026-01-01");
-    expect(todoItems(pending, [], null, diff).some((t) => t.kind === "reconcile")).toBe(false);
+    expect(heldMismatches(pending, new Map([["ACME", 100]]), () => undefined)).toEqual([]);
   });
 });
 
@@ -214,9 +214,9 @@ describe("stock splits in the view", () => {
     const acts: AccountActivity[] = [act("w-1", "TRANSFER_IN", "2025-03-15", 70), { id: "sp", type: "SPLIT", symbol: "ACME", date: "2025-08-01", quantity: 0, unitPrice: 0, ratio: 2 }];
     const v = lotsView({ awards: AWARDS, offerings: [], sales: [] }, acts, () => 100, "2026-01-01");
     expect(v.newSplits).toEqual([{ symbol: "ACME", date: "2025-08-01", ratio: 2, activityId: "sp" }]);
-    const todos = todoItems(v, [], null, [{ symbol: "ACME", addon: 140, wealthfolio: 280 }]);
+    const todos = todoItems(v, [], []);
     expect(todos[0]!.kind).toBe("split");
-    expect(todos.some((t) => t.kind === "reconcile")).toBe(false);
+    expect(heldMismatches(v, new Map([["ACME", 280]]), () => undefined)).toEqual([]);
     const applied = lotsView({ awards: AWARDS, offerings: [], sales: [] }, acts, () => 100, "2026-01-01", { splits: [{ symbol: "ACME", date: "2025-08-01", ratio: 2 }] });
     expect(applied.newSplits).toEqual([]);
     // An undone split is not offered (or auto-applied) again.

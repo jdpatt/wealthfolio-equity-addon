@@ -187,7 +187,7 @@ function EquityToday({ position, routeOf, navigate, side }: { position: EquityPo
           {total.value == null ? <Notice kind="warning">A price is missing for at least one symbol, so totals are not valued. Add a manual price in Settings.</Notice> : null}
           {position.excludedAfterLeave > 0 ? (
             <p className="text-muted-foreground text-center text-xs">
-              Excludes {position.excludedAfterLeave} vest{position.excludedAfterLeave === 1 ? "" : "s"} after leave date.
+              Excludes {position.excludedAfterLeave} vest{position.excludedAfterLeave === 1 ? "" : "s"} after the date set in Settings.
             </p>
           ) : null}
           {position.awaitingCount > 0 ? (
@@ -383,7 +383,7 @@ function VestIncomePanel({ years, thisYear, leave }: { years: readonly VestIncom
   const legend: { key: "recorded" | "estimated" | "afterLeave"; label: string; color: string }[] = [
     { key: "recorded", label: "Recorded", color: OWNED_COLOR },
     { key: "estimated", label: "Estimated", color: UNVESTED_COLOR },
-    ...(anyAfterLeave ? [{ key: "afterLeave" as const, label: "After leave date", color: LEAVE_FILL }] : []),
+    ...(anyAfterLeave ? [{ key: "afterLeave" as const, label: "Excluded", color: LEAVE_FILL }] : []),
   ];
   return (
     <section className="space-y-3" aria-label="Vest income by year">
@@ -394,7 +394,7 @@ function VestIncomePanel({ years, thisYear, leave }: { years: readonly VestIncom
       <div
         className="h-56 w-full"
         role="img"
-        aria-label={years.map((y) => `${y.year}: ${fmtCurrency0(y.recorded)} recorded, ${fmtCurrency0(y.estimated)} estimated${y.afterLeave ? `, ${fmtCurrency0(y.afterLeave)} after leave date` : ""}`).join("; ")}
+        aria-label={years.map((y) => `${y.year}: ${fmtCurrency0(y.recorded)} recorded, ${fmtCurrency0(y.estimated)} estimated${y.afterLeave ? `, ${fmtCurrency0(y.afterLeave)} excluded` : ""}`).join("; ")}
       >
         <ResponsiveContainer width="100%" height="100%">
           <BarChart data={years as VestIncomeYear[]} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
@@ -430,7 +430,7 @@ function VestIncomePanel({ years, thisYear, leave }: { years: readonly VestIncom
             <Bar dataKey="recorded" stackId="income" fill={OWNED_COLOR} isAnimationActive={false} />
             <Bar dataKey="estimated" stackId="income" fill={UNVESTED_COLOR} isAnimationActive={false} />
             <Bar dataKey="afterLeave" stackId="income" fill={LEAVE_FILL} isAnimationActive={false} />
-            {showLeave ? <ReferenceLine x={leaveYear!} stroke="var(--warning)" strokeWidth={3} label={{ value: "Leave date", position: "insideTopLeft", fill: "var(--warning)", fontSize: 12 }} /> : null}
+            {showLeave ? <ReferenceLine x={leaveYear!} stroke="var(--warning)" strokeWidth={3} label={{ value: "Exclude after", position: "insideTopLeft", fill: "var(--warning)", fontSize: 12 }} /> : null}
           </BarChart>
         </ResponsiveContainer>
       </div>

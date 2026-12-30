@@ -15,10 +15,11 @@ export interface BootResult {
   error: string | null;
 }
 
-type BootRepo = Pick<EquityRepository, "listAwards" | "saveAward">;
+type BootRepo = Pick<EquityRepository, "adoptTickers" | "listAwards" | "saveAward">;
 
 export async function runBoot(repo: BootRepo, today: ISODate, log: (msg: string) => void = () => {}): Promise<BootResult> {
   try {
+    await repo.adoptTickers();
     const awards = await repo.listAwards();
     const scanned: Award[] = [];
     for (const award of awards) {

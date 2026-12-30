@@ -12,9 +12,10 @@
  * way round (index first, then record) for the same reason.
  * Single-writer assumption: index updates are read-modify-write with no locking.
  */
+import { renameSymbolInAssets, renameSymbolInSettings } from "./symbols.js";
 import { compareStrings, yearOf, type ISODate } from "./dates.js";
-import type { Award, EsppOffering, SaleEvent, Settings } from "./model.js";
-import { DEFAULT_SETTINGS } from "./model.js";
+import type { Award, EquityPlan, WithholdingSplit, EsppOffering, SaleEvent, Settings } from "./model.js";
+import { DEFAULT_PLAN_ID, DEFAULT_SETTINGS } from "./model.js";
 
 export interface KeyValueStore {
   get(key: string): Promise<string | null>;
@@ -362,6 +363,39 @@ export class EquityRepository {
     return this.putJson(Keys.assetRefs, refs);
   }
 
+  // ---------------------------------------------------------- symbols
+  /**
+   * Gives a stock its new symbol everywhere: awards, offerings, stored assets and what settings keep by symbol. Settings
+   * are saved last.
+   */
+  async renameSymbols(renames: ReadonlyMap<string, string>): Promise<void> {
+    for (const a of await this.listAwards()) if (renames.has(a.symbol)) await this.saveAward({ ...a, symbol: renames.get(a.symbol)! });
+    for (const o of await this.listOfferings()) if (renames.has(o.symbol)) await this.saveOffering({ ...o, symbol: renames.get(o.symbol)! });
+    let refs = await this.getAssetRefs();
+    let settings = await this.getSettings();
+    for (const [from, to] of renames) {
+      refs = renameSymbolInAssets(refs, from, to);
+      settings = renameSymbolInSettings(settings, from, to);
+    }
+    await this.saveAssetRefs(refs);
+    await this.saveSettings(settings);
+  }
+
+  /**
+   * Version 1.0.0 could keep its own symbol for a stock and list Wealthfolio's tickers for it (`Settings.tickers`,
+   * current first). Such records take Wealthfolio's current ticker as their symbol; the setting then goes, last, so
+   * a run that was cut short is repeated.
+   */
+  async adoptTickers(stored?: unknown): Promise<void> {
+    const tickers = stored ?? (await this.getJson<{ tickers?: unknown }>(Keys.settings))?.tickers;
+    if (!tickers || typeof tickers !== "object") return;
+    const renames = new Map(Object.entries(tickers).flatMap(([from, list]) => {
+      const to: unknown = Array.isArray(list) ? list[0] : null;
+      return typeof to === "string" && to && to !== from ? [[from, to] as const] : [];
+    }));
+    if (renames.size) await this.renameSymbols(renames);
+  }
+
   // ---------------------------------------------------------- repair
   /**
    * Rebuilds the index from known ids: the union of ids already in the index and `candidates`,
@@ -466,7 +500,12 @@ export class EquityRepository {
     for (const a of awards) await this.putJson(Keys.award(a.id), a);
     for (const o of offerings) await this.putJson(Keys.espp(o.id), o);
     for (const p of salePlans) await this.kv.set(Keys.sales(p.year), p.text);
-    if (bundle.settings) await this.putJson(Keys.settings, normalizeSettings(bundle.settings));
+    if (bundle.settings) {
+      const settings = normalizeSettings(bundle.settings);
+      // A merge keeps existing records, so it keeps the plans they belong to.
+      if (mode === "merge") settings.plans = [...settings.plans, ...(await this.getSettings()).plans.filter((p) => !settings.plans.some((x) => x.id === p.id))];
+      await this.putJson(Keys.settings, settings);
+    }
 
     const stamp = this.now();
     const next: EquityIndex = mode === "merge" ? { ...old, modified: { ...old.modified } } : emptyIndex();
@@ -485,6 +524,8 @@ export class EquityRepository {
       for (const y of old.saleYears) if (!next.saleYears.includes(y)) await this.kv.delete(Keys.sales(y));
       if (!bundle.settings) await this.kv.delete(Keys.settings);
     }
+    const tickers = (bundle.settings as { tickers?: unknown } | undefined)?.tickers;
+    if (tickers) await this.adoptTickers(tickers);
   }
 
   /**
@@ -516,11 +557,37 @@ export function normalizeSettings(raw: unknown): Settings {
   const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const known = Object.entries(o).filter(([k]) => Object.hasOwn(DEFAULT_SETTINGS, k));
   const out = { ...DEFAULT_SETTINGS, ...Object.fromEntries(known) } as Settings;
-  out.withholding = { ...DEFAULT_SETTINGS.withholding, ...out.withholding };
   if (out.taxRules !== "us" && out.taxRules !== "none") out.taxRules = DEFAULT_SETTINGS.taxRules;
   out.withholdingLabels = stringRecord(out.withholdingLabels);
   out.manualCurrencies = stringRecord(out.manualCurrencies);
+  out.plans = plansFrom(o);
   return out;
+}
+
+/**
+ * The stored plans, the first one always present. Settings from before plans hold the first plan's account
+ * at the top level (`defaultAccountId`), and the withholding and ESPP defaults of every plan.
+ */
+function plansFrom(o: Record<string, unknown>): EquityPlan[] {
+  const defaults = DEFAULT_SETTINGS.plans[0]!;
+  const text = (x: unknown) => (typeof x === "string" && x ? x : null);
+  const oneOf = <T,>(options: readonly T[], ...values: unknown[]): T | undefined => values.find((v) => (options as readonly unknown[]).includes(v)) as T | undefined;
+  const plan = (p: Record<string, unknown>, id: string): EquityPlan => ({
+    id,
+    name: text(p.name) ?? id,
+    symbol: text(p.symbol) ?? "",
+    accountId: text(p.accountId),
+    withholding: { ...defaults.withholding, ...((p.withholding ?? o.withholding) as Partial<WithholdingSplit> | undefined) },
+    roundingRule: oneOf(["nearest", "floor", "ceil"] as const, p.roundingRule, o.roundingRule) ?? defaults.roundingRule,
+    rsuTaxMethod: oneOf(["withhold", "sell-to-cover"] as const, p.rsuTaxMethod, o.rsuTaxMethod) ?? defaults.rsuTaxMethod,
+    esppLookback: oneOf([true, false], p.esppLookback, o.esppLookback) ?? defaults.esppLookback,
+  });
+  const stored = (Array.isArray(o.plans) ? o.plans : []).flatMap((p: Record<string, unknown> | null): EquityPlan[] => {
+    const id = text(p?.id);
+    return p && id ? [plan(p, id)] : [];
+  });
+  const first = stored.find((p) => p.id === DEFAULT_PLAN_ID) ?? plan({ name: defaults.name, accountId: o.defaultAccountId }, DEFAULT_PLAN_ID);
+  return [first, ...stored.filter((p) => p.id !== DEFAULT_PLAN_ID)];
 }
 
 /** The string values of a plain object, else an empty record. */

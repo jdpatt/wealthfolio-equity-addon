@@ -53,11 +53,11 @@ export interface WithholdingSplit {
 /** The withholding election: the sum of the buckets. */
 export const withholdingTotalPct = (w: WithholdingSplit): number => roundTo(w.incomeTaxPct + w.regionalTaxPct + w.socialPct, 6);
 
-/** The split in effect: each bucket the override sets, else the global one. */
-export const effectiveWithholding = (global: WithholdingSplit, override?: Partial<WithholdingSplit>): WithholdingSplit => ({
-  incomeTaxPct: override?.incomeTaxPct ?? global.incomeTaxPct,
-  regionalTaxPct: override?.regionalTaxPct ?? global.regionalTaxPct,
-  socialPct: override?.socialPct ?? global.socialPct,
+/** The split in effect: each bucket the override sets, else the plan's. */
+export const effectiveWithholding = (plan: WithholdingSplit, override?: Partial<WithholdingSplit>): WithholdingSplit => ({
+  incomeTaxPct: override?.incomeTaxPct ?? plan.incomeTaxPct,
+  regionalTaxPct: override?.regionalTaxPct ?? plan.regionalTaxPct,
+  socialPct: override?.socialPct ?? plan.socialPct,
 });
 
 /** Withholding buckets, as named in Settings.withholdingLabels. */
@@ -87,58 +87,74 @@ export const DEFAULT_WITHHOLDING_LABELS: Record<TaxRules, Record<WithholdingBuck
 export const withholdingLabel = (s: Pick<Settings, "taxRules" | "withholdingLabels">, b: WithholdingBucket): string =>
   s.withholdingLabels[b]?.trim() || DEFAULT_WITHHOLDING_LABELS[s.taxRules][b];
 
-export interface Settings {
-  leaveDate: ISODate | null;
-  /** Tax rules applied to sales and holding periods. */
-  taxRules: TaxRules;
-  /** Global withholding split; each award can override any bucket. */
+/**
+ * One person's equity from one employer: the account its shares arrive in, its symbol, and its RSU withholding and ESPP defaults. Awards and offerings name it in `planId`.
+ */
+export interface EquityPlan {
+  id: string;
+  name: string;
+  /** The employer's stock, as tracked here: what a new award or offering starts with. Blank: not set. */
+  symbol: string;
+  /** null: not chosen yet. */
+  accountId: string | null;
   withholding: WithholdingSplit;
-  /** Names for the withholding buckets; a blank or missing one uses the default for `taxRules`. */
-  withholdingLabels: Partial<Record<WithholdingBucket, string>>;
+  /** Rounding of withheld shares. */
+  roundingRule: RoundingRule;
   /**
    * How the employer pays RSU tax: keeps shares back ("withhold") or delivers every share and sells
    * some ("sell-to-cover"). Applied when a vest is recorded; each vest keeps the method it was recorded with.
    */
   rsuTaxMethod: "withhold" | "sell-to-cover";
-  /**
-   * Tickers Wealthfolio uses for a symbol tracked here, when they differ (an exchange suffix, or a
-   * rename): the first is current and is where the addon writes; all are read. Keyed by the addon symbol.
-   */
-  tickers: Record<string, string[]>;
+  esppLookback: boolean; // default for new offerings
+}
+
+/** Id of the first plan, which always exists. Records in it carry no `planId`. */
+export const DEFAULT_PLAN_ID = "default";
+
+export interface Settings {
+  /** Never empty; the first (`DEFAULT_PLAN_ID`) holds every record that names no other. */
+  plans: EquityPlan[];
+  /** Expected vests and purchases after this date are left out of every forecast, for all plans. */
+  leaveDate: ISODate | null;
+  /** Tax rules applied to sales and holding periods. */
+  taxRules: TaxRules;
+  /** Names for the withholding buckets; a blank or missing one uses the default for `taxRules`. */
+  withholdingLabels: Partial<Record<WithholdingBucket, string>>;
   /** Stock splits applied to the addon's records (or undone), oldest first. */
   splits: StockSplit[];
-  roundingRule: RoundingRule;
   manualPrices: Record<string, number>; // by symbol
   /** Currency (ISO 4217) of a symbol's manual price; a held symbol uses its Wealthfolio holding's currency. */
   manualCurrencies: Record<string, string>; // by symbol
-  defaultAccountId: string | null;
-  esppLookback: boolean; // default for new offerings
-  esppRefundOnLeave: boolean;
   /** Days around a vest date to look for the Wealthfolio transfer in or buy that recorded it. */
   linkWindowRsuDays: number;
   /** Same for ESPP purchases, whose deposits often arrive days later. */
   linkWindowEsppDays: number;
   /**
    * Per symbol, a held-shares difference the owner has seen ("<addon>|<wealthfolio>"); hidden from
-   * review until either number changes.
+   * review until either number changes. Accounts other than the first plan's use "<account id>:<symbol>".
    */
   reconcileAck: Record<string, string>;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
+  plans: [
+    {
+      id: DEFAULT_PLAN_ID,
+      name: "Default Plan",
+      symbol: "",
+      accountId: null,
+      withholding: { incomeTaxPct: 22, regionalTaxPct: 0, socialPct: 0 },
+      roundingRule: "nearest",
+      rsuTaxMethod: "withhold",
+      esppLookback: true,
+    },
+  ],
   leaveDate: null,
   taxRules: "us",
-  withholding: { incomeTaxPct: 22, regionalTaxPct: 0, socialPct: 0 },
   withholdingLabels: {},
-  rsuTaxMethod: "withhold",
-  tickers: {},
   splits: [],
-  roundingRule: "nearest",
   manualPrices: {},
   manualCurrencies: {},
-  defaultAccountId: null,
-  esppLookback: true,
-  esppRefundOnLeave: false,
   linkWindowRsuDays: 3,
   linkWindowEsppDays: 10,
   reconcileAck: {},
@@ -199,6 +215,8 @@ export const awardLabel = (a: Pick<Award, "id" | "awardNumber">): string => a.aw
 
 export interface Award {
   id: string;
+  /** Settings.plans entry; absent for the first plan. */
+  planId?: string;
   /** Optional human-facing award number shown as "Award ID"; the UI falls back to `id`. */
   awardNumber?: string;
   symbol: string;
@@ -207,7 +225,7 @@ export interface Award {
   notes: string;
   /** Info only: what the vest FMV is based on (e.g. "closing price on vest date"). Not used in any calculation. */
   fmvBasis?: string;
-  /** Per-award override of Settings.withholding; a bucket left out uses the global one. */
+  /** Per-award override of its plan's withholding; a bucket left out uses the plan's. */
   withholding?: Partial<WithholdingSplit>;
   vests: VestEvent[];
 }
@@ -233,6 +251,8 @@ export interface EsppPurchase {
 
 export interface EsppOffering {
   id: string;
+  /** Settings.plans entry; absent for the first plan. */
+  planId?: string;
   symbol: string;
   offeringDate: ISODate;
   offeringFmv: number;
@@ -279,16 +299,4 @@ export interface TaxEvent {
   withheld: number;
   /** RSU vest only: tax withheld by bucket (vest value x each bucket's percent). */
   withheldSplit?: { incomeTax: number; regionalTax: number; social: number };
-}
-/** Wealthfolio tickers for an addon symbol: the configured ones, or the symbol itself. First is current. */
-export function wealthfolioTickers(tickers: Readonly<Record<string, readonly string[]>> | undefined, symbol: string): string[] {
-  const t = tickers?.[symbol];
-  return t && t.length ? [...t] : [symbol];
-}
-
-/** Addon symbol for each configured Wealthfolio ticker (upper-cased). */
-export function symbolByTicker(tickers: Readonly<Record<string, readonly string[]>> | undefined): Map<string, string> {
-  const m = new Map<string, string>();
-  for (const [symbol, ts] of Object.entries(tickers ?? {})) for (const t of ts) m.set(t.toUpperCase(), symbol);
-  return m;
 }

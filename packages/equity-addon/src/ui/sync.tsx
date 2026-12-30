@@ -1,5 +1,5 @@
 /**
- * Keeping the addon's vests and purchases in step with Wealthfolio: reading the equity account's
+ * Keeping the addon's vests and purchases in step with Wealthfolio: reading the equity accounts'
  * activities, linking or logging deliveries, mapping sales to lots, recording vests. One hook owns the
  * state and the dialogs; the Overview review list and the Awards and ESPP rows call into it.
  */
@@ -16,12 +16,13 @@ import {
   Icons,
 } from "@wealthfolio/ui";
 import {
+  DEFAULT_SETTINGS,
   activityPlan,
   allocationNote,
   applyAllocation,
   normalizeActivity,
-  symbolByTicker,
-  wealthfolioTickers,
+  planOf,
+  symbolsByTicker,
   scaleLotNote,
   settleBeforeHistory,
   skipVest,
@@ -36,9 +37,10 @@ import {
   type VestEvent,
   soldByLot,
 } from "equity-core";
-import { listActivities, toAccountActivity, writableAccounts, writeLotNote, type HostAccount, type HostActivity } from "../activities";
+import { accountMismatches, accountParts, ackKey, allActivities, decideSplit, joinViews, recordsByAccount, type AccountPart } from "../accountViews";
+import { listActivities, toAccountActivity, writableAccounts, writeLotNote, type HostAccount, type HostActivity, type LogResult } from "../activities";
 import { fmtDate, shown } from "../format";
-import { heldMismatches, LOT_LABEL, lotName, lotsView, outWord, splitDecision, splitLabel, todoItems, type DuePurchase, type LotsView, type SkippedItem, type TodoItem } from "../lotsView";
+import { LOT_LABEL, lotName, outWord, splitLabel, todoItems, type DuePurchase, type HeldMismatch, type LotsView, type SkippedItem, type TodoItem } from "../lotsView";
 import type { Runtime } from "../runtime";
 import { currentPriceFor, describeError, trackedSymbols, needsInput, snoozeVest, type PricingCtx } from "../viewModel";
 import type { MenuAction } from "./menus";
@@ -49,16 +51,22 @@ import type { Actions, Data } from "./types";
 
 type AccountState =
   | { state: "loading" }
-  | { state: "none" }
+  /** None chosen, or it no longer exists. `plan`: the plan to name, when there are several. */
+  | { state: "none"; plan?: string }
   | { state: "unusable"; name: string }
   | { state: "ok"; account: HostAccount }
   | { state: "error"; message: string };
 
 export interface Sync {
   view: LotsView;
-  /** null until the account's activities have been read. */
+  /** Of every equity account read so far; null until one is. */
   activities: AccountActivity[] | null;
-  account: AccountState;
+  /** The equity accounts in use, the first plan's first. */
+  accounts: AccountState[];
+  /** The account a review item is about, when there is more than one in use and the item has one. */
+  accountName(t: TodoItem): string | null;
+  /** Whether a delivery's shares can be written to its account. */
+  canLog(g: DeliveryGroup): boolean;
   reading: boolean;
   busy: boolean;
   /** Everything needing the owner, in display order. */
@@ -68,14 +76,14 @@ export interface Sync {
   setReviewOpen(open: boolean): void;
   read(): void;
   openSettings(): void;
-  /** Opens the equity account's page in Wealthfolio; no-op without a usable account. */
-  openAccount(): void;
+  /** Opens an account's page in Wealthfolio. */
+  openAccount(accountId: string): void;
   /** Opens Wealthfolio's activity list pinned to one activity. */
   openActivity(activityId: string): void;
   recordVest(award: Award, vest: VestEvent): void;
   snoozeVest(award: Award, vest: VestEvent): void;
   skipVest(award: Award, vest: VestEvent): void;
-  editBeforeHistory(symbol: string): void;
+  editBeforeHistory(before: LotsView["beforeHistory"][number]): void;
   linkGroup(g: DeliveryGroup, c: LinkCandidate): void;
   /** Opens the link picker for a delivery (transfers in and buys of its symbol not already linked to it). */
   chooseLink(g: DeliveryGroup): void;
@@ -84,7 +92,7 @@ export interface Sync {
   /** Marks an expected ESPP purchase as not made; it moves to the hidden items. */
   skipPurchase(due: DuePurchase): void;
   /** Accepts the current difference between shares here and Wealthfolio's holding until either changes. */
-  acceptDifference(symbol: string, addon: number, wealthfolio: number): void;
+  acceptDifference(m: HeldMismatch): void;
   /** Opens the stock split dialog, prefilled from a split found in Wealthfolio or blank. */
   openSplit(split: StockSplit | null): void;
   /** Records a split without restating the records (they are already in post-split shares). */
@@ -103,7 +111,10 @@ export interface Sync {
   dialogs: ReactNode;
 }
 
-const EMPTY: Data = { awards: [], offerings: [], settings: {} as Data["settings"], sales: [] };
+
+const EMPTY: Data = { awards: [], offerings: [], settings: DEFAULT_SETTINGS, sales: [] };
+
+type HeldRow = { symbol: string; quantity: number };
 
 export function useSync(p: {
   data: Data | null;
@@ -115,8 +126,9 @@ export function useSync(p: {
 }): Sync {
   const { actions, runtime, today, openSettings } = p;
   const data = p.data ?? EMPTY;
-  const [account, setAccount] = useState<AccountState>({ state: "loading" });
-  const [host, setHost] = useState<HostActivity[] | null>(null);
+  const [hostAccounts, setHostAccounts] = useState<HostAccount[] | { error: string } | null>(null);
+  /** Activities by account id; an account not read yet is missing. */
+  const [host, setHost] = useState<ReadonlyMap<string, HostActivity[]>>(new Map());
   const [reading, setReading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -124,71 +136,71 @@ export function useSync(p: {
   const [pick, setPick] = useState<AccountActivity | null>(null);
   const [linkTarget, setLinkTarget] = useState<LinkTarget | null>(null);
   const [record, setRecord] = useState<{ award: Award; vest: VestEvent } | null>(null);
-  const [historyOf, setHistoryOf] = useState<string | null>(null);
+  const [historyOf, setHistoryOf] = useState<{ accountId: string | null; symbol: string } | null>(null);
   const [receive, setReceive] = useState<SkippedItem | null>(null);
   const [due, setDue] = useState<DuePurchase | null>(null);
   const [handLot, setHandLot] = useState<Lot | null>(null);
   const [sellLot, setSellLot] = useState<Lot | null>(null);
   const [splitDraft, setSplitDraft] = useState<StockSplit | "new" | null>(null);
-  const [holdings, setHoldings] = useState<Map<string, number> | null>(null);
+  /** Shares per Wealthfolio ticker by account id; missing when they could not be read. */
+  const [heldRows, setHeldRows] = useState<ReadonlyMap<string, HeldRow[]>>(new Map());
 
   const loaded = p.data != null;
-  const accountId = data.settings.defaultAccountId;
+  const { settings } = data;
+  const byAccount = useMemo(() => recordsByAccount(data, settings), [data, settings]);
+  const accountKey = byAccount.map((a) => a.accountId ?? "").join(",");
   useEffect(() => {
     if (!loaded) return;
     let live = true;
     runtime
       .listAccounts()
-      .then((all) => {
-        if (!live) return;
-        const a = accountId ? all.find((x) => x.id === accountId) : undefined;
-        if (!a) setAccount({ state: "none" });
-        else if (!writableAccounts(all).some((c) => c.id === a.id)) setAccount({ state: "unusable", name: a.name });
-        else setAccount({ state: "ok", account: a });
-      })
-      .catch((e) => live && setAccount({ state: "error", message: describeError(e) }));
+      .then((all) => live && setHostAccounts(all))
+      .catch((e) => live && setHostAccounts({ error: describeError(e) }));
     return () => {
       live = false;
     };
-  }, [runtime, accountId, loaded]);
+  }, [runtime, accountKey, loaded]);
 
-  // Every Wealthfolio ticker of the tracked symbols (current and earlier ones).
-  const tickers = data.settings.tickers;
-  const symbolKey = [...new Set(trackedSymbols(data).flatMap((s) => wealthfolioTickers(tickers, s)))].sort().join(",");
-  const okAccount = account.state === "ok" ? account.account : null;
+  const accounts = useMemo(
+    () => byAccount.map(({ accountId, records }) => ({ accountId, status: accountState(accountId, hostAccounts, planNameOf(accountId, records, settings)) })),
+    [byAccount, hostAccounts, settings],
+  );
+  const usable = new Map(accounts.flatMap((a) => (a.status.state === "ok" ? [[a.status.account.id, a.status.account] as const] : [])));
+
+  // Whole accounts are read: a linked activity may be under a ticker no record has any more.
+  // As text, so a change to other data does not read again.
+  const targetsKey = JSON.stringify(byAccount.flatMap(({ accountId, records }) => (accountId && usable.has(accountId) && trackedSymbols(records).length ? [accountId] : [])));
 
   const read = useCallback(async () => {
-    if (!okAccount || !symbolKey) return;
+    const targets = JSON.parse(targetsKey) as string[];
+    if (targets.length === 0) return;
     setReading(true);
-    try {
-      const rows: HostActivity[] = [];
-      const seen = new Set<string>();
-      for (const s of symbolKey.split(","))
-        for (const h of await listActivities(runtime.activities, okAccount.id, s))
-          if (!seen.has(h.id)) {
-            seen.add(h.id);
-            rows.push(h);
-          }
-      setHost(rows);
+    const readAccount = async (accountId: string) => {
+      const rows = await listActivities(runtime.activities, accountId);
       // The held check is secondary: if holdings can't be read, the rest of the review still works.
+      let held: HeldRow[] | null = null;
       try {
-        const m = new Map<string, number>();
-        const bySymbol = symbolByTicker(tickers);
-        for (const h of await runtime.holdings(okAccount.id)) {
-          const s = bySymbol.get(h.symbol.toUpperCase()) ?? h.symbol;
-          m.set(s, (m.get(s) ?? 0) + h.quantity);
-        }
-        setHoldings(m);
+        held = await runtime.holdings(accountId);
       } catch (e) {
         runtime.log(`holdings read failed: ${describeError(e)}`);
-        setHoldings(null);
       }
-    } catch (e) {
-      runtime.toast.error(`Could not read Wealthfolio activities: ${describeError(e)}`);
+      // Together: a new split must never be compared with the holding from before it.
+      setHost((m) => new Map(m).set(accountId, rows));
+      setHeldRows((m) => {
+        const next = new Map(m);
+        if (held) next.set(accountId, held);
+        else next.delete(accountId);
+        return next;
+      });
+    };
+    try {
+      // One account that can't be read does not hold back the others.
+      const failed = (await Promise.allSettled(targets.map(readAccount))).flatMap((r) => (r.status === "rejected" ? [describeError(r.reason)] : []));
+      if (failed.length) runtime.toast.error(`Could not read Wealthfolio activities: ${[...new Set(failed)].join(" ")}`);
     } finally {
       setReading(false);
     }
-  }, [okAccount, symbolKey, runtime, tickers]);
+  }, [targetsKey, runtime]);
 
   useEffect(() => {
     void read();
@@ -196,34 +208,93 @@ export function useSync(p: {
     return runtime.onPortfolioUpdated(() => void read());
   }, [read, runtime]);
 
-  // In today's shares: activities from before an applied split are scaled up (see equity-core splits).
-  const splits = data.settings.splits;
-  // Under the addon's symbol (a Wealthfolio ticker maps back to it) and in today's shares.
-  const activities = useMemo(() => {
-    const bySymbol = symbolByTicker(tickers);
-    return (
-      host?.map((h) => {
-        const a = toAccountActivity(h);
-        return normalizeActivity({ ...a, symbol: bySymbol.get(a.symbol) ?? a.symbol }, splits ?? []);
-      }) ?? null
-    );
-  }, [host, splits, tickers]);
-  const pricing = p.pricing;
-  const { linkWindowRsuDays: rsuWindow, linkWindowEsppDays: esppWindow, leaveDate, reconcileAck, taxRules } = data.settings;
-  const view = useMemo(
-    () => lotsView(data, activities, (s) => (pricing ? currentPriceFor(s, pricing) : null), today, { windows: { rsu: rsuWindow ?? 3, espp: esppWindow ?? 10 }, leaveDate, splits, taxRules }),
-    [data, activities, pricing, today, rsuWindow, esppWindow, leaveDate, splits, taxRules],
+  const splits = settings.splits;
+  const symbolOf = useMemo(() => {
+    const byTicker = symbolsByTicker(data, splits ?? [], [...host.values()].flat().map((h) => ({ id: h.id, symbol: h.assetSymbol ?? "" })));
+    return (ticker: string) => byTicker.get(ticker.toUpperCase()) ?? ticker;
+  }, [data, splits, host]);
+  // Under the records' symbol and in today's shares: activities from before an applied split are scaled up
+  // (see equity-core splits).
+  const activitiesBy = useMemo(
+    () =>
+      new Map(
+        [...host].map(([id, rows]) => [
+          id,
+          rows.map((h) => {
+            const a = toAccountActivity(h);
+            return normalizeActivity({ ...a, symbol: symbolOf(a.symbol) }, splits ?? []);
+          }),
+        ]),
+      ),
+    [host, splits, symbolOf],
   );
+  const holdings = useMemo(
+    () =>
+      new Map(
+        [...heldRows].map(([id, rows]) => {
+          const held = new Map<string, number>();
+          for (const h of rows) held.set(symbolOf(h.symbol), (held.get(symbolOf(h.symbol)) ?? 0) + h.quantity);
+          return [id, held] as const;
+        }),
+      ),
+    [heldRows, symbolOf],
+  );
+  const pricing = p.pricing;
+  const parts = useMemo(
+    () => accountParts(byAccount, (id) => (id ? (activitiesBy.get(id) ?? null) : null), settings, (s) => (pricing ? currentPriceFor(s, pricing) : null), today),
+    [byAccount, activitiesBy, settings, pricing, today],
+  );
+  const view = useMemo(() => joinViews(parts, settings), [parts, settings]);
+  const activities = useMemo(() => allActivities(parts), [parts]);
+  const holdingsOf = useCallback((id: string | null) => (id ? (holdings.get(id) ?? null) : null), [holdings]);
   const todos = useMemo(
     () =>
       todoItems(
         view,
         loaded ? needsInput(data.awards, today) : [],
-        accountProblem(account),
-        holdings && activities ? heldMismatches(view, holdings, reconcileAck ?? {}) : [],
+        [...new Set(accounts.flatMap((a) => accountProblem(a.status) ?? []))],
+        accountMismatches(parts, holdingsOf, settings),
       ),
-    [view, data.awards, today, account, loaded, holdings, activities, reconcileAck],
+    [view, data.awards, today, accounts, loaded, holdingsOf, parts, settings],
   );
+
+  const partOfLot = (key: string | undefined): AccountPart | undefined => (key ? parts.find((x) => x.view.rowByKey.has(key)) : undefined);
+  const partOfActivity = (id: string): AccountPart | undefined => parts.find((x) => x.activities?.some((a) => a.id === id));
+  /** The Wealthfolio account a part's shares are in, when it can be written to. */
+  const accountOf = (part: AccountPart | undefined): HostAccount | null => (part?.accountId ? (usable.get(part.accountId) ?? null) : null);
+  const accountOfLot = (key: string | undefined) => accountOf(partOfLot(key));
+  const partOfTodo = (t: TodoItem): AccountPart | undefined => {
+    switch (t.kind) {
+      case "history":
+        return parts.find((x) => x.accountId === t.before.accountId);
+      case "reconcile":
+        return parts.find((x) => x.accountId === t.accountId);
+      case "delivery":
+        return partOfLot(t.pending.group.lots[0]?.key);
+      case "partial":
+        return partOfLot(t.partial.group.lots[0]?.key);
+      case "stale-link":
+        return partOfLot(t.stale.lot.key);
+      case "stale-sale":
+        return parts.find((x) => x.view.staleSales.some((s) => s.activityId === t.stale.activityId));
+      case "sale":
+        return partOfActivity(t.activity.id);
+      default:
+        return undefined;
+    }
+  };
+  /** The deliveries to log, by the account they go to. */
+  const batches = (groups: readonly DeliveryGroup[]): { account: HostAccount; groups: DeliveryGroup[] }[] => {
+    const by = new Map<string, { account: HostAccount; groups: DeliveryGroup[] }>();
+    for (const g of groups) {
+      const to = accountOfLot(g.lots[0]?.key);
+      if (!to) continue;
+      const batch = by.get(to.id) ?? { account: to, groups: [] };
+      batch.groups.push(g);
+      by.set(to.id, batch);
+    }
+    return [...by.values()];
+  };
 
   const run = useCallback(async (fn: () => Promise<string | null>): Promise<boolean> => {
     setBusy(true);
@@ -276,11 +347,11 @@ export function useSync(p: {
       });
       return;
     }
-    if (view.newSplits.length === 0 || !holdings) return;
-    const key = JSON.stringify([view.newSplits, [...holdings]]);
+    if (view.newSplits.length === 0) return;
+    const key = JSON.stringify([view.newSplits, [...holdings].map(([id, m]) => [id, [...m]])]);
     if (splitsDone.current === key) return;
     splitsDone.current = key;
-    const decided = view.newSplits.map((s) => ({ split: s, how: splitDecision(data, view, s, holdings) })).filter((d) => d.how !== "unknown");
+    const decided = view.newSplits.map((s) => ({ split: s, how: decideSplit(parts, s, holdingsOf, settings) })).filter((d) => d.how !== "unknown");
     if (decided.length === 0) return;
     void run(async () => {
       for (const d of decided) await actions.applySplit(d.how === "apply" ? { ...d.split, future: true } : { ...d.split, recordOnly: true });
@@ -293,20 +364,31 @@ export function useSync(p: {
         .join(" ")
         .concat(" Undo in Settings if that is wrong.");
     });
-  }, [view, holdings, data, actions, run]);
+  }, [view, parts, holdings, holdingsOf, settings, actions, run]);
 
   const doLog = () =>
     run(async () => {
-      if (!okAccount || !confirmLog) return null;
-      const results = await actions.logToWealthfolio(okAccount, activityPlan(confirmLog));
+      const todo = batches(confirmLog ?? []);
+      if (todo.length === 0) return null;
+      const results: LogResult[] = [];
+      const errors: string[] = [];
+      for (const b of todo) {
+        try {
+          results.push(...(await actions.logToWealthfolio(b.account, activityPlan(b.groups))));
+        } catch (e) {
+          errors.push(todo.length > 1 ? `${b.account.name}: ${describeError(e)}` : describeError(e));
+        }
+      }
+      if (errors.length === todo.length) throw new Error(errors.join(" "));
       setConfirmLog(null);
       await read();
-      const failed = results.filter((r) => r.error);
+      const failed = [...errors, ...results.flatMap((r) => r.error ?? [])];
+      const logged = results.filter((r) => !r.error).length;
       if (failed.length) {
-        runtime.toast.error(`Logged ${results.length - failed.length} of ${results.length}. ${failed.map((f) => f.error).join(" ")}`);
+        runtime.toast.error(`Logged ${logged}${errors.length ? "" : ` of ${results.length}`}. ${failed.join(" ")}`);
         return null;
       }
-      return `Logged ${results.length} ${results.length === 1 ? "activity" : "activities"} to ${okAccount.name}.`;
+      return `Logged ${results.length} ${results.length === 1 ? "activity" : "activities"} to ${todo.map((b) => b.account.name).join(" and ")}.`;
     });
 
   const setNotTracked = (keys: readonly string[], on: boolean, label: string) =>
@@ -332,16 +414,16 @@ export function useSync(p: {
     }
     const held = view.held.get(lot.key) ?? 0;
     const name = `${fmtDate(lot.acquired)} ${lotName(lot)}`;
-    // Selling writes a SELL to the equity account, so the shares must be there: linked or in the opening position.
+    // Selling writes a SELL to the lot's equity account, so the shares must be there: linked or in the opening position.
     const inAccount = lot.activityIds.length > 0 || view.preHistory.has(lot.key);
     return [
-      ...(okAccount && inAccount && held > 0 ? [{ label: "Sell...", icon: Icons.ArrowUpRight, onClick: () => setSellLot(lot) }] : []),
+      ...(accountOfLot(lot.key) && inAccount && held > 0 ? [{ label: "Sell...", icon: Icons.ArrowUpRight, onClick: () => setSellLot(lot) }] : []),
       ...(() => {
         const award = lot.type === "rsu" ? data.awards.find((a) => a.id === lot.parentId) : undefined;
         const vest = award?.vests.find((v) => v.id === lot.sourceId);
         return award && vest ? [{ label: "Edit recorded vest...", onClick: () => setRecord({ award, vest }) }] : [];
       })(),
-      ...(activities ? [{ label: "Link to a Wealthfolio activity...", icon: Icons.Link, onClick: () => setLinkTarget(targetOfLot(lot)) }] : []),
+      ...(partOfLot(lot.key)?.activities ? [{ label: "Link to a Wealthfolio activity...", icon: Icons.Link, onClick: () => setLinkTarget(targetOfLot(lot)) }] : []),
       ...lot.activityIds.map((id) => {
         const a = byId.get(id);
         return { label: `Go to ${a ? describeActivity(a) : "linked transaction"}`, icon: Icons.ExternalLink, onClick: () => void goToActivity(id) };
@@ -378,7 +460,7 @@ export function useSync(p: {
             return `Removed the ${fmtDate(s.sellDate)} ${s.kind === "moved" ? "move" : "sale"} of the ${name}.`;
           }),
       })),
-      ...(view.preHistory.has(lot.key) ? [{ label: "Edit shares held when the account's history starts...", onClick: () => setHistoryOf(lot.symbol) }] : []),
+      ...(view.preHistory.has(lot.key) ? [{ label: "Edit shares held when the account's history starts...", onClick: () => setHistoryOf({ accountId: partOfLot(lot.key)?.accountId ?? null, symbol: lot.symbol }) }] : []),
       ...(lot.activityIds.length === 0 && !(view.salesByLot.get(lot.key) ?? []).some((s) => s.beforeTracking)
         ? [
             lot.notTracked
@@ -389,7 +471,10 @@ export function useSync(p: {
     ];
   };
 
-  const historyItem = historyOf ? view.beforeHistory.find((b) => b.symbol === historyOf) : undefined;
+  const historyItem = historyOf ? view.beforeHistory.find((b) => b.symbol === historyOf.symbol && b.accountId === historyOf.accountId) : undefined;
+
+  const logTo = batches(confirmLog ?? []);
+  const sellTo = accountOfLot(sellLot?.key);
 
   const dialogs = (
     <>
@@ -398,22 +483,23 @@ export function useSync(p: {
           <AlertDialogHeader>
             <AlertDialogTitle>Log to Wealthfolio?</AlertDialogTitle>
             <AlertDialogDescription>
-              {okAccount && confirmLog
-                ? `Adds ${confirmLog.length} transfer${confirmLog.length === 1 ? "" : "s"} in to ${okAccount.name}. These are real shares, so your net worth in Wealthfolio changes. You can delete them in Wealthfolio later.`
+              {logTo.length && confirmLog
+                ? `Adds ${confirmLog.length} transfer${confirmLog.length === 1 ? "" : "s"} in to ${logTo.map((b) => b.account.name).join(" and ")}. These are real shares, so your net worth in Wealthfolio changes. You can delete them in Wealthfolio later.`
                 : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {confirmLog ? (
             <ul className="space-y-1 text-sm">
-              {confirmLog.map((g) => (
+              {logTo.flatMap((b) => b.groups.map((g) => (
                 <li key={g.id} className="tabular-nums">
                   {fmtDate(g.date)}: {shown.fmtShares(g.shares)} {g.symbol} at {shown.fmtPrice(g.unitPrice)} ({LOT_LABEL[g.type].long})
                   {g.lots
                     .filter((l) => l.cover)
                     .map((l) => `, then a sale of ${shown.fmtShares(l.cover!.shares)} at ${shown.fmtPrice(l.cover!.price)} to cover tax`)
                     .join("")}
+                  {logTo.length > 1 ? ` to ${b.account.name}` : ""}
                 </li>
-              ))}
+              )))}
             </ul>
           ) : null}
           <AlertDialogFooter>
@@ -433,7 +519,8 @@ export function useSync(p: {
 
       <LinkDialog
         target={linkTarget}
-        activities={activities ?? []}
+        activities={partOfLot(linkTarget?.keys[0])?.activities ?? []}
+        symbols={trackedSymbols(data)}
         onClose={() => setLinkTarget(null)}
         onLink={(t, a) =>
           void run(async () => {
@@ -448,13 +535,13 @@ export function useSync(p: {
         {(pick) => (
           <PickLotsBody
             sale={pick}
-            view={view}
+            view={partOfActivity(pick.id)?.view ?? view}
             onClose={() => setPick(null)}
             onSave={async (sale, allocations, writeNote) => {
               await actions.applyLotChanges({ sales: applyAllocation(sale, allocations) });
               let text = `Mapped the ${fmtDate(sale.date)} ${outWord(sale.type === "TRANSFER_OUT")}.`;
               if (writeNote) {
-                const raw = host?.find((h) => h.id === sale.id);
+                const raw = [...host.values()].flat().find((h) => h.id === sale.id);
                 if (raw) {
                   // The note goes in the shares of the sale's own date.
                   await writeLotNote(runtime.activities, raw, scaleLotNote(allocationNote(allocations, view.lots), 1 / (sale.noteScale ?? 1)));
@@ -503,19 +590,19 @@ export function useSync(p: {
 
       <ItemDialog item={sellLot} onClose={() => setSellLot(null)}>
         {(sellLot) =>
-          okAccount ? (
+          sellTo ? (
             <SellBody
               lot={sellLot}
               held={view.held.get(sellLot.key) ?? 0}
               price={pricing ? currentPriceFor(sellLot.symbol, pricing) : null}
               today={today}
-              account={okAccount.name}
+              account={sellTo.name}
               onClose={() => setSellLot(null)}
               onSave={async (row) => {
-                await actions.sellInWealthfolio(okAccount, row);
+                await actions.sellInWealthfolio(sellTo, row);
                 setSellLot(null);
                 await read();
-                runtime.toast.success(`Sold ${shown.fmtShares(row.quantity)} ${row.symbol} from the ${fmtDate(sellLot.acquired)} ${lotName(sellLot)} in ${okAccount.name}. You can edit or delete it in Wealthfolio.`);
+                runtime.toast.success(`Sold ${shown.fmtShares(row.quantity)} ${row.symbol} from the ${fmtDate(sellLot.acquired)} ${lotName(sellLot)} in ${sellTo.name}. You can edit or delete it in Wealthfolio.`);
               }}
             />
           ) : null
@@ -606,7 +693,9 @@ export function useSync(p: {
   return {
     view,
     activities,
-    account,
+    accounts: accounts.map((a) => a.status),
+    accountName: (t) => (accounts.length > 1 ? (accountOf(partOfTodo(t))?.name ?? null) : null),
+    canLog: (g) => accountOfLot(g.lots[0]?.key) != null,
     reading,
     busy,
     todos,
@@ -614,9 +703,8 @@ export function useSync(p: {
     setReviewOpen,
     read: () => void read(),
     openSettings,
-    openAccount: () => {
-      if (!okAccount) return;
-      runtime.navigate(`/accounts/${encodeURIComponent(okAccount.id)}`).catch((e) => runtime.toast.error(`Could not open ${okAccount.name}: ${describeError(e)}`));
+    openAccount: (id) => {
+      runtime.navigate(`/accounts/${encodeURIComponent(id)}`).catch((e) => runtime.toast.error(`Could not open ${usable.get(id)?.name ?? "the account"}: ${describeError(e)}`));
     },
     openActivity: (activityId) => void goToActivity(activityId),
     recordVest: (award, vest) => setRecord({ award, vest }),
@@ -630,7 +718,7 @@ export function useSync(p: {
         await actions.replaceVest(award.id, vest.id, skipVest(vest));
         return `Skipped the ${fmtDate(vest.vestDate)} vest.`;
       }),
-    editBeforeHistory: setHistoryOf,
+    editBeforeHistory: ({ accountId, symbol }) => setHistoryOf({ accountId, symbol }),
     linkGroup: (g, c) =>
       void run(async () => {
         await actions.applyLotChanges({ link: [{ lotKeys: c.lotKeys, activityId: c.activity.id }] });
@@ -659,9 +747,9 @@ export function useSync(p: {
         await actions.replacePurchase(offering.id, purchase.id, { ...purchase, status: "skipped", notTracked: true });
         return `Marked the ${fmtDate(purchase.purchaseDate)} purchase as not made. Restore it from the review list's hidden items.`;
       }),
-    acceptDifference: (symbol, addon, wealthfolio) =>
+    acceptDifference: ({ symbol, addon, wealthfolio, accountId }) =>
       void run(async () => {
-        await actions.saveSettings({ ...data.settings, reconcileAck: { ...data.settings.reconcileAck, [symbol]: `${addon}|${wealthfolio}` } });
+        await actions.saveSettings({ ...settings, reconcileAck: { ...settings.reconcileAck, [ackKey(accountId ?? null, symbol, settings)]: `${addon}|${wealthfolio}` } });
         return `Accepted the ${symbol} difference. It comes back if either number changes.`;
       }),
     dropLink: (lot, activityId) =>
@@ -687,9 +775,25 @@ export function useSync(p: {
   };
 }
 
+function accountState(accountId: string | null, all: HostAccount[] | { error: string } | null, plan: string | undefined): AccountState {
+  if (!all) return { state: "loading" };
+  if (!Array.isArray(all)) return { state: "error", message: all.error };
+  const a = accountId ? all.find((x) => x.id === accountId) : undefined;
+  if (!a) return { state: "none", ...(plan ? { plan } : {}) };
+  return writableAccounts(all).some((c) => c.id === a.id) ? { state: "ok", account: a } : { state: "unusable", name: a.name };
+}
+
+/** The plan to name for an account, when there are several. */
+function planNameOf(accountId: string | null, records: Pick<Data, "awards" | "offerings">, settings: Data["settings"]): string | undefined {
+  if (settings.plans.length === 1) return undefined;
+  const rec = [...records.awards, ...records.offerings][0];
+  return (rec ? planOf(rec, settings) : settings.plans.find((p) => p.accountId === accountId))?.name;
+}
+
 function accountProblem(a: AccountState): string | null {
   switch (a.state) {
     case "none":
+      if (a.plan) return `Choose the account that shares of ${a.plan} arrive in.`;
       return "Choose the account your vested and ESPP shares arrive in.";
     case "unusable":
       return `${a.name} is not an active account in transactions mode. Choose another.`;

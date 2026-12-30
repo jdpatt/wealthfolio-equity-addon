@@ -72,7 +72,7 @@ describe("repository basics", () => {
   });
   it("round-trips settings, awards, offerings and writes the index last", async () => {
     const { kv, repo } = repoOf();
-    expect(await repo.getSettings()).toMatchObject({ withholding: { incomeTaxPct: 22, regionalTaxPct: 0, socialPct: 0 } }); // defaults
+    expect(await repo.getSettings()).toMatchObject({ plans: [{ withholding: { incomeTaxPct: 22, regionalTaxPct: 0, socialPct: 0 } }] }); // defaults
     await repo.saveSettings(SETTINGS);
     for (const a of AWARDS) await repo.saveAward(a);
     for (const o of OFFERINGS) await repo.saveOffering(o);
@@ -287,21 +287,5 @@ describe("export / import", () => {
     const { kv, repo } = repoOf();
     kv.map.set("eq:index", JSON.stringify({ schemaVersion: CURRENT_SCHEMA_VERSION + 1 }));
     await expect(repo.getIndex()).rejects.toBeInstanceOf(UnsupportedSchemaError);
-  });
-});
-
-import { symbolByTicker, wealthfolioTickers } from "../src/model.js";
-
-describe("ticker alias", () => {
-  it("uses the symbol itself when no tickers are set", () => {
-    expect(wealthfolioTickers({}, "ACME")).toEqual(["ACME"]);
-    expect(wealthfolioTickers({ ACME: [] }, "ACME")).toEqual(["ACME"]);
-  });
-  it("puts the current ticker first and maps every ticker back to the symbol", () => {
-    const t = { ACME: ["NEWCO", "ACME"] };
-    expect(wealthfolioTickers(t, "ACME")[0]).toBe("NEWCO");
-    const m = symbolByTicker(t);
-    expect(m.get("NEWCO")).toBe("ACME");
-    expect(m.get("ACME")).toBe("ACME");
   });
 });

@@ -9,7 +9,7 @@ A [Wealthfolio](https://github.com/wealthfolio/wealthfolio) addon that tracks RS
 - **Awards** and **ESPP**: your vested shares and purchases, with shares held, gain and whether Wealthfolio has them; your awards and offerings with their schedules.
 - **Activity**: everything received, sold and moved out, with the Wealthfolio activity it is linked to.
 - **Review list**: vests and purchases to record, shares to link or log in Wealthfolio, sales to map to the lots they came from, and stock splits.
-- Withholding in three buckets you can rename, globally or per award; sell to cover; manual prices; a leave date; US or other tax rules.
+- Withholding in three buckets you can rename, set per plan or per award; sell to cover; manual prices; an exclude-after date for forecasts (e.g. if you plan to leave); US or other tax rules.
 - JSON export and import, and a yearly tax snapshot for a tax tool.
 - An eye button that hides amounts on screen.
 
@@ -31,9 +31,13 @@ Installing a newer zip over the old one keeps your data. Uninstalling an add-on 
 
 Tabs: Overview, Awards, ESPP, Activity. "Add award" and "Add ESPP" are at the top right. The ⋮ menu has "Review Wealthfolio items", a link to your equity account, "Record a stock split..." and Settings (with Data: export, import, tax snapshot, repair index).
 
-Start in Settings: pick the equity account your shares arrive in (an active account in transactions mode), your tax rules, withholding split and whether your employer withholds shares or sells to cover.
+Start in Settings: in the Default Plan, pick the equity account your shares arrive in (an active account in transactions mode), your withholding split and whether your employer withholds shares or sells to cover. Then set your tax rules.
+
+If two people in your household receive equity, or you have a second employer, add a plan in Settings with its own symbol, account, withholding and ESPP defaults. Then choose it on its awards and ESPP offerings; they use the Default Plan otherwise.
 
 When something needs you, the Overview shows a banner. Review opens one list; each row has one main button and a ⋮ menu (snooze, skip, don't track). A vest or purchase's own ⋮ menu has Sell, which adds a sale to the equity account, and can record a sale or move that Wealthfolio has no activity for.
+
+If a stock changes ticker, edit the symbol on one of its awards or ESPP offerings and keep "changed its ticker" on. The others follow, and links, sales and splits stay.
 
 Stock splits added in Wealthfolio are handled automatically: the addon compares its records with Wealthfolio's holding and restates them if needed, and asks when it can't tell. Undo is in Settings.
 
@@ -47,7 +51,7 @@ Everything is stored in Wealthfolio's per-addon storage on your machine. The add
 
 | Permission | Why |
 |---|---|
-| `accounts.getAll` | List accounts to find holdings of your employer stock, and to pick a default account (stored only). |
+| `accounts.getAll` | List accounts to find holdings of your employer stock, and to pick each plan's account (stored only). |
 | `portfolio.getHoldings` | Find the holding that matches an award or ESPP symbol, so its quotes can be used as the share price, and compare the equity account's shares with the ones tracked here. |
 | `quotes.getHistory` | Read the price history of a held stock for vest-date FMV and the current price. |
 | `activities.search` | Read the equity account's activities to link vests and purchases and to find sales. |

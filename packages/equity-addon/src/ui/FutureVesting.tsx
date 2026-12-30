@@ -24,7 +24,7 @@ export function FutureVesting({ rows, today, excluded, hidden, leave }: { rows: 
   const [mode, setMode] = useState<Mode>("shares");
   const [range, setRange] = useState<ChartRange>("All");
   const series = useMemo(() => cumulativeSeries(hidden.length ? [...rows, ...hidden] : rows, range, today).map((p) => ({ ...p, t: dayNumber(p.date) })), [rows, hidden, range, today]);
-  // Full schedule is drawn; vests after the leave date (not counted in the total) sit in a shaded region.
+  // Full schedule is drawn; vests after the exclude-after date (not counted in the total) sit in a shaded region.
   const shadeFrom = leave && excluded > 0 && series.length > 0 && dayNumber(leave) < series[series.length - 1]!.t ? Math.max(dayNumber(leave), series[0]!.t) : null;
   const totalShares = rows.reduce((a, r) => a + r.shares, 0);
   const totalValue = rows.some((r) => r.value == null) ? null : rows.reduce((a, r) => a + (r.value ?? 0), 0);
@@ -41,7 +41,7 @@ export function FutureVesting({ rows, today, excluded, hidden, leave }: { rows: 
             </div>
             <div className="text-muted-foreground text-xs">
               {mode === "value" ? `${fmtShares(totalShares)} shares` : fmtCurrency(totalValue)}
-              {excluded > 0 ? ` · excludes ${excluded} vest${excluded === 1 ? "" : "s"} after leave date${leave ? ` (${fmtDate(leave)})` : ""}` : ""}
+              {excluded > 0 ? ` · excludes ${excluded} vest${excluded === 1 ? "" : "s"}${leave ? ` after ${fmtDate(leave)}` : ""}` : ""}
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -73,7 +73,7 @@ export function FutureVesting({ rows, today, excluded, hidden, leave }: { rows: 
                   }}
                 />
                 {shadeFrom != null ? <ReferenceArea x1={shadeFrom} x2={series[series.length - 1]!.t} fill="var(--warning)" fillOpacity={0.18} stroke="none" ifOverflow="hidden" /> : null}
-                {shadeFrom != null ? <ReferenceLine x={shadeFrom} stroke="var(--warning)" strokeWidth={3} ifOverflow="hidden" label={{ value: "Leave date", position: "insideTopLeft", fill: "var(--warning)", fontSize: 12 }} /> : null}
+                {shadeFrom != null ? <ReferenceLine x={shadeFrom} stroke="var(--warning)" strokeWidth={3} ifOverflow="hidden" label={{ value: "Exclude after", position: "insideTopLeft", fill: "var(--warning)", fontSize: 12 }} /> : null}
                 <Area type="stepAfter" dataKey={mode} stroke="var(--chart-1)" strokeWidth={2} fill="url(#equity-unvested-fill)" isAnimationActive={false} />
               </AreaChart>
             </ResponsiveContainer>

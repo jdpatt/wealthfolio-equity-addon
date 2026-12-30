@@ -2,13 +2,21 @@
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [1.0.1] - Unreleased
+## [1.1.0] - Unreleased
+
+### Added
+- **Plans** for a second person or employer: each has its own symbol, equity account, RSU withholding and ESPP defaults, chosen on awards and ESPP offerings. Links, logging, sales and the held check work per account, so one person's shares are never matched to the other's deposits. Your existing settings become the Default Plan. New awards and offerings start with their plan's symbol, and offerings with its lookback default and latest discount.
 
 ### Changed
+- **Ticker changes** need no setting any more: change the symbol on one award or offering and the others can follow, with their splits and manual price. What is linked under the old ticker still counts. If nothing is linked yet, "Link to a Wealthfolio activity" can show other tickers. The ticker aliases in Settings are gone; symbols that had one are renamed to the ticker Wealthfolio uses.
+- "Leave date" in Settings is now "Exclude after". It works the same and applies to every plan.
 - **Overview**: the value over time popover shows the share price that day next to the shares owned. The future vesting and vest income popovers have the same layout, and the owned and unvested donut now has one too.
 - Results of actions (saves, deletes, recording, logging and linking, splits, imports, exports, repair, copy) and their errors show as Wealthfolio toasts instead of banners on the page. Banners stay only for what still needs you, such as missing prices.
 - **Activity**: an RSU vest's Gain column shows the value of the shares received at vest, uncolored, instead of blank.
 - Development dependencies match Wealthfolio 3.14.0: React 19.3, Vite 8, TypeScript 6 and others.
+
+### Removed
+- The "Refund contributions on leave" setting: nothing used it.
 
 ## [1.0.0] - [RSU and ESPP tracking for Wealthfolio](https://github.com/jdpatt/wealthfolio-equity/releases/tag/v1.0.0)
 

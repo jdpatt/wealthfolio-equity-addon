@@ -6,6 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - **Plans** for a second person or employer: each has its own symbol, equity account, RSU withholding and ESPP defaults, chosen on awards and ESPP offerings. Links, logging, sales and the held check work per account, so one person's shares are never matched to the other's deposits. Your existing settings become the Default Plan. New awards and offerings start with their plan's symbol, and offerings with its lookback default and latest discount.
+- **Overview**: value over time shows what the latest price change did to the value of your owned shares.
 
 ### Changed
 - **Ticker changes** need no setting any more: change the symbol on one award or offering and the others can follow, with their splits and manual price. What is linked under the old ticker still counts. If nothing is linked yet, "Link to a Wealthfolio activity" can show other tickers. The ticker aliases in Settings are gone; symbols that had one are renamed to the ticker Wealthfolio uses.

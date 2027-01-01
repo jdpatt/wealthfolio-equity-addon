@@ -15,6 +15,7 @@ import {
   rangeStart,
   snoozedCount,
   type EquityPosition,
+  type OwnedDayChange,
   type SymbolQuote,
   unvestedRows,
   upcomingEvents,
@@ -84,7 +85,7 @@ export function OverviewTab({ data, prices, pricing, today, runtime, sync }: Ove
               <ComingUpCard events={upcoming} />
             </div>
           </div>
-          {history.points.length > 0 ? <ValueHistoryCard points={history.points} unpriced={history.unpriced} today={today} /> : null}
+          {history.points.length > 0 ? <ValueHistoryCard points={history.points} unpriced={history.unpriced} dayChange={history.dayChange} today={today} /> : null}
           {data.awards.length > 0 ? (
             <FutureVesting rows={unvested.rows} today={today} excluded={unvested.excludedCount} hidden={unvested.excludedRows} leave={data.settings.leaveDate} />
           ) : null}
@@ -286,7 +287,7 @@ function EventMarker({ cx, cy, kind }: { cx?: number | string; cy?: number | str
 }
 
 /** Value of the owned shares over time, like Wealthfolio's holding chart, with a dot on each vest, purchase and sale. */
-function ValueHistoryCard({ points, unpriced, today }: { points: readonly ValuePoint[]; unpriced: readonly string[]; today: string }) {
+function ValueHistoryCard({ points, unpriced, dayChange, today }: { points: readonly ValuePoint[]; unpriced: readonly string[]; dayChange: OwnedDayChange | null; today: string }) {
   const [range, setRange] = useState<ChartRange>("1Y");
   const [markers, setMarkers] = useState(true);
   const shown = useMemo(() => {
@@ -304,6 +305,12 @@ function ValueHistoryCard({ points, unpriced, today }: { points: readonly ValueP
             <div className="text-2xl font-bold tabular-nums" aria-live="polite">
               {last ? fmtCurrency(last.value) : "No data in this range"}
             </div>
+            {last && dayChange && !valuesHidden() ? (
+              <div className="flex items-baseline gap-1.5 text-sm">
+                <GainAmount value={dayChange.amount} currency={displayCurrency()} />
+                <span className="text-muted-foreground text-xs">since {fmtDate(dayChange.since)}</span>
+              </div>
+            ) : null}
             <div className="text-muted-foreground text-xs">
               {last ? `${fmtShares(last.shares)} shares on ${fmtDate(last.date)}` : null}
               {unpriced.length ? `${last ? " · " : ""}leaves out ${unpriced.join(", ")} (no price history)` : null}

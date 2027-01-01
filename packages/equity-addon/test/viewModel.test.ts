@@ -400,6 +400,25 @@ describe("ownedValueHistory", () => {
     expect(h.points).toEqual([{ date: "2026-11-30", shares: 10, value: 440, holdings: [{ symbol: "ACME", shares: 10, close: 44 }], events: [{ kind: "vest", symbol: "ACME", date: "2026-11-01", shares: 10 }] }]);
     expect(h.unpriced).toEqual(["NOPE"]);
   });
+  it("dayChange is the last shares times the price move, not the vests or sales in between", () => {
+    const early = confirmed("e", "2026-10-01", 10, 0);
+    const award = mkAward({ id: "d", vests: [early, confirmed("n", "2026-11-15", 5, 0)] });
+    expect(ownedValueHistory([award], [], [], prices).dayChange).toEqual({ amount: 60, since: "2026-10-30" }); // 15 x (44 - 40)
+    const sold = { id: "s", sourceType: "rsu" as const, sourceId: early.id, sellDate: "2026-11-20", shares: 4, sellPrice: 44 };
+    expect(ownedValueHistory([award], [], [sold], prices).dayChange?.amount).toBe(44); // 11 x 4
+  });
+  it("dayChange is null when a held symbol has no comparable move, but ignores one sold out", () => {
+    const v = confirmed("o", "2026-10-01", 4, 0);
+    const acme = mkAward({ id: "acme", vests: [confirmed("a", "2026-10-01", 10, 0)] });
+    const other = mkAward({ id: "other", symbol: "OTHR", vests: [v] });
+    const change = (quotes: { date: string; close: number }[], sales: Parameters<typeof ownedValueHistory>[2] = []) =>
+      ownedValueHistory([acme, other], [], sales, { ...prices, OTHR: { ...prices.ACME!, quotes } }).dayChange;
+    expect(change([{ date: "2026-10-30", close: 7 }, { date: "2026-11-30", close: 6 }])).toEqual({ amount: 36, since: "2026-10-30" }); // 40 - 4
+    expect(change([{ date: "2026-11-30", close: 6 }])).toBeNull();
+    expect(change([{ date: "2026-11-29", close: 7 }, { date: "2026-11-30", close: 6 }])).toBeNull();
+    expect(change([])).toBeNull();
+    expect(change([], [{ id: "s", sourceType: "rsu", sourceId: v.id, sellDate: "2026-11-15", shares: 4, sellPrice: 7 }])).toEqual({ amount: 40, since: "2026-10-30" });
+  });
   it("marks no sell-to-cover or pre-tracking sales, but still subtracts them", () => {
     const v = confirmed("z", "2026-10-01", 10, 0);
     const late = mkAward({ id: "late", vests: [v] });
@@ -424,7 +443,7 @@ describe("ownedValueHistory", () => {
     ]);
   });
   it("is empty with nothing owned", () => {
-    expect(ownedValueHistory([awardB], [], [], prices)).toEqual({ points: [], unpriced: [] });
+    expect(ownedValueHistory([awardB], [], [], prices)).toEqual({ points: [], unpriced: [], dayChange: null });
   });
 });
 

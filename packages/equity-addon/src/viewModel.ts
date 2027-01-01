@@ -743,17 +743,26 @@ export interface ValuePoint {
   events: ValueEvent[];
 }
 
+/** What the newest price move did to the owned value. */
+export interface OwnedDayChange {
+  amount: number;
+  /** Date of the close it is measured from. */
+  since: ISODate;
+}
+
 /**
  * Market value of the owned shares on each quote date, like Wealthfolio's holding chart: lots acquired on or
  * before the date, less sales on or before it, times that symbol's close. Starts at the first acquisition. Symbols
  * without quote history (manual price or none) are left out and listed in `unpriced`.
+ * `dayChange` is the shares of the last point times each close's change since the previous quote, so a vest or sale
+ * is not a gain or loss. It is null when a held symbol has no such change or the symbols' quote dates differ.
  */
 export function ownedValueHistory(
   awards: readonly Award[],
   offerings: readonly EsppOffering[],
   sales: readonly SaleEvent[],
   prices: PriceMap,
-): { points: ValuePoint[]; unpriced: string[] } {
+): { points: ValuePoint[]; unpriced: string[]; dayChange: OwnedDayChange | null } {
   type Delta = { date: ISODate; shares: number; event: ValueEvent | null };
   const lots = lotsFromData(awards, offerings);
   const symbolOf = new Map(lots.map((l) => [l.key, normSymbol(l.symbol)]));
@@ -772,7 +781,7 @@ export function ownedValueHistory(
     if (!quotes.length) unpriced.push(sym);
     else series.push({ symbol: sym, deltas: ds.sort((a, b) => compareStrings(a.date, b.date)), quotes, d: 0, q: 0, held: 0, close: null });
   }
-  if (!series.length) return { points: [], unpriced: unpriced.sort() };
+  if (!series.length) return { points: [], unpriced: unpriced.sort(), dayChange: null };
   const start = series.reduce((m, s) => (s.deltas[0]!.date < m ? s.deltas[0]!.date : m), series[0]!.deltas[0]!.date);
   const dates = [...new Set(series.flatMap((s) => s.quotes.map((q) => q.date)))].filter((d) => d >= start).sort();
   const points: ValuePoint[] = [];
@@ -796,7 +805,14 @@ export function ownedValueHistory(
     }
     points.push({ date, shares: roundTo(shares, 4), value: roundMoney(value), holdings, events });
   }
-  return { points, unpriced: unpriced.sort() };
+  const heldUnpriced = unpriced.some((sym) => roundTo(deltas.get(sym)!.reduce((a, d) => a + d.shares, 0), 4) > 0);
+  const moves = series
+    .filter((s) => roundTo(s.held, 4) > 0)
+    .map((s) => ({ held: s.held, last: s.quotes[s.quotes.length - 1]!, prev: s.quotes[s.quotes.length - 2] }));
+  const first = moves[0];
+  const comparable = !heldUnpriced && moves.every((m) => m.prev && m.prev.date === first!.prev?.date && m.last.date === first!.last.date);
+  const dayChange = first?.prev && comparable ? { amount: roundMoney(moves.reduce((a, m) => a + m.held * (m.last.close - m.prev!.close), 0)), since: first.prev.date } : null;
+  return { points, unpriced: unpriced.sort(), dayChange };
 }
 
 // ------------------------------------------------------------------ ESPP table

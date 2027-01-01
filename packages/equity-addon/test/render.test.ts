@@ -127,6 +127,23 @@ describe("tab render smoke", () => {
     expect(out).not.toContain("What-if");
   });
 
+  it("Overview: value over time shows the owned shares' change since the previous close, unless hidden", async () => {
+    const p = await props();
+    const quotes = [
+      { date: "2090-01-02", close: 40 },
+      { date: "2090-01-03", close: 44 },
+    ];
+    const prices = { ACME: { ...p.prices.ACME!, quotes, source: "quote" as const, currency: "USD" } };
+    const withQuotes = { ...p, prices, pricing: { ...p.pricing, prices } };
+    expect(html(OverviewTab, withQuotes)).toContain("since Jan 2, 2090");
+    setHidden(true);
+    try {
+      expect(html(OverviewTab, withQuotes)).not.toContain("since Jan 2, 2090");
+    } finally {
+      setHidden(false);
+    }
+  });
+
   it("Awards: unvested total, chart controls, month-grouped table with the required columns", async () => {
     const out = html(AwardsTab, await props());
     expect(out).not.toContain("Unvested total"); // the chart lives on the Overview tab
